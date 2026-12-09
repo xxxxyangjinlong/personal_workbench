@@ -78,7 +78,7 @@ function exposeAdditionalTools(body) {
               properties: {
                 input: {
                   type: 'string',
-                  description: 'Raw freeform input. Do not wrap it in JSON or markdown fences.',
+                  description: '要执行的源码原文（code-mode，通常形如 const r = await tools.exec_command({cmd: "ls"}); text(r.output);）。直接传纯文本，不要包 JSON 或 markdown 围栏。',
                 },
               },
               required: ['input'],
@@ -106,11 +106,23 @@ function exposeAdditionalTools(body) {
   return customToolNamespaces;
 }
 
+// exec 是 code-mode 工具：模型产出自由源码。我们包装成 {input:string} 后，模型有时仍按语义用 code/source 作键，
+// 一律兼容；非 JSON 包裹的原文直接透传（仍兼容旧行为）。
+const SOURCE_KEYS = ['input', 'code', 'source', 'script', 'command'];
 function parseExecInput(argumentsText) {
   if (typeof argumentsText !== 'string') return '';
+  const trimmed = argumentsText.trim();
+  if (!trimmed.startsWith('{')) return argumentsText; // 已是原始源码，不是参数包
   try {
-    const parsed = JSON.parse(argumentsText);
-    return typeof parsed?.input === 'string' ? parsed.input : argumentsText;
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      for (const key of SOURCE_KEYS) {
+        if (typeof parsed[key] === 'string') return parsed[key];
+      }
+      const keys = Object.keys(parsed);
+      if (keys.length === 1 && typeof parsed[keys[0]] === 'string') return parsed[keys[0]];
+    }
+    return argumentsText;
   } catch {
     return argumentsText;
   }
