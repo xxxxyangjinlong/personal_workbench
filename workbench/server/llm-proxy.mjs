@@ -53,9 +53,9 @@ function exposeAdditionalTools(body) {
   // - type=function：原样展开（各 namespace 原名不冲突，直接用原名，保证后续轮次历史里的名字一致）
   // - type=custom（如 shell 的 exec，freeform 参数）：包装成 {input:string} 的 function，回程再转回 custom_tool_call
   // 多个 additional_tools 项（多轮历史）同名工具只提升一次，防下游 duplicate function name。
-  const customToolNamespaces = new Map(); // custom 工具原名 -> namespace 名（回程转 custom_tool_call 用）
+  const customToolNamespaces = new Map(); // 路由键 alias({ns}__{name}) -> { namespace, name, custom }
   if (!body || !Array.isArray(body.input)) return customToolNamespaces;
-  const promoted = new Map(); // 原名 -> 顶层 function 定义
+  const promoted = new Map(); // alias -> 顶层 function 定义
 
   for (const item of body.input) {
     if (!item || item.type !== 'additional_tools' || !Array.isArray(item.tools)) continue;
@@ -63,11 +63,13 @@ function exposeAdditionalTools(body) {
       if (!namespace || namespace.type !== 'namespace' || !Array.isArray(namespace.tools)) continue;
       for (const tool of namespace.tools) {
         if (!tool || !tool.name) continue;
+        // Codex 路由器用 {namespace}__{tool} 作键（如 functions__exec），模型必须看到同名工具
+        const alias = `${namespace.name}__${tool.name}`;
         if (tool.type === 'custom') {
-          customToolNamespaces.set(tool.name, namespace.name);
-          promoted.set(tool.name, {
+          customToolNamespaces.set(alias, { namespace: namespace.name, name: tool.name, custom: true });
+          promoted.set(alias, {
             type: 'function',
-            name: tool.name,
+            name: alias,
             strict: false,
             description: tool.description,
             parameters: {
@@ -83,9 +85,10 @@ function exposeAdditionalTools(body) {
             },
           });
         } else if (tool.type === 'function') {
-          promoted.set(tool.name, {
+          customToolNamespaces.set(alias, { namespace: namespace.name, name: tool.name, custom: false });
+          promoted.set(alias, {
             type: 'function',
-            name: tool.name,
+            name: alias,
             strict: tool.strict ?? false,
             description: tool.description,
             parameters: tool.parameters || { type: 'object', properties: {} },
@@ -99,7 +102,7 @@ function exposeAdditionalTools(body) {
   const existing = Array.isArray(body.tools) ? body.tools.filter((tool) => tool?.name && !promoted.has(tool.name)) : [];
   body.tools = [...existing, ...promoted.values()];
   body.input = body.input.filter((item) => !item || item.type !== 'additional_tools');
-  console.log(`[expose] 提升 ${promoted.size} 个工具: ${[...promoted.keys()].join(',')} ｜ custom: ${[...customToolNamespaces.keys()].join(',')}`);
+  console.log(`[expose] 提升 ${promoted.size} 个工具: ${[...promoted.keys()].join(',')}`);
   return customToolNamespaces;
 }
 
@@ -127,15 +130,19 @@ function transformResponsesSse(customToolNamespaces) {
   }
 
   function toCustomToolCall(item, input) {
-    const namespace = customToolNamespaces.get(item.name);
+    const info = customToolNamespaces.get(item.name);
     return {
       ...item,
       type: 'custom_tool_call',
-      namespace,
+      name: info?.name || item.name,
+      namespace: info?.namespace,
       input,
       arguments: undefined,
     };
   }
+
+  // 只有 custom（freeform）工具需要转 custom_tool_call；普通 function 工具保持原样（alias 名 Codex 自会路由）
+  const isCustomCall = (item) => item?.type === 'function_call' && customToolNamespaces.get(item.name)?.custom === true;
 
   function transformEvent(event) {
     const type = event?.type;
@@ -143,7 +150,7 @@ function transformResponsesSse(customToolNamespaces) {
 
     if (type === 'response.output_item.added') {
       const item = event.item;
-      if (item?.type === 'function_call' && customToolNamespaces.has(item.name)) {
+      if (isCustomCall(item)) {
         const customItem = toCustomToolCall({ ...item, input: '', status: item.status || 'in_progress' }, '');
         customCalls.set(item.id, { name: item.name, arguments: '' });
         event.item = customItem;
@@ -185,7 +192,7 @@ function transformResponsesSse(customToolNamespaces) {
 
     if (type === 'response.output_item.done') {
       const item = event.item;
-      if (item?.type === 'function_call' && customToolNamespaces.has(item.name)) {
+      if (isCustomCall(item)) {
         const call = customCalls.get(item.id);
         const input = parseExecInput(item.arguments || call?.arguments);
         event.item = toCustomToolCall(item, input);
@@ -196,7 +203,7 @@ function transformResponsesSse(customToolNamespaces) {
 
     if (type === 'response.completed' && Array.isArray(event.response?.output)) {
       event.response.output = event.response.output.map((item) => {
-        if (item?.type !== 'function_call' || !customToolNamespaces.has(item.name)) return item;
+        if (!isCustomCall(item)) return item;
         return toCustomToolCall(item, parseExecInput(item.arguments));
       });
       return [nextSequence(event)];
