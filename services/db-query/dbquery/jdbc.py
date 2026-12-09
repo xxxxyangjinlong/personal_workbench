@@ -1,8 +1,11 @@
 """驱动类路径解析 + 与 Java JDBC 桥通讯的客户端。"""
 import json
+import os
 import re
+import select
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -102,11 +105,12 @@ class Bridge:
         if missing_driver(dbtype):
             raise BridgeError(f"未在 ~/.m2 找到 {dbtype} 的 JDBC 驱动，请在 config.json 里配置 extra_classpath")
         classpath = resolve_classpath(dbtype, extra_classpath)
+        self.buf = bytearray()
         self.proc = subprocess.Popen(
             ["java", "-cp", classpath, "JdbcBridge"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
-        self.ping()
+        self.ping(timeout=10)
 
     def _send(self, obj):
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -114,59 +118,89 @@ class Bridge:
         self.proc.stdin.write(data)
         self.proc.stdin.flush()
 
-    def _recv(self):
-        line = self.proc.stdout.readline()
-        if not line:
-            err = self.proc.stderr.read().decode("utf-8", "ignore")
+    def _fill(self, deadline):
+        remain = deadline - time.monotonic()
+        if remain <= 0:
+            self._timeout()
+        ready, _, _ = select.select([self.proc.stdout], [], [], remain)
+        if not ready:
+            self._timeout()
+        chunk = os.read(self.proc.stdout.fileno(), 65536)
+        if not chunk:
+            try:
+                err = self.proc.stderr.read().decode("utf-8", "ignore")
+            except Exception:  # noqa: BLE001
+                err = ""
             raise BridgeError(f"Java 桥异常退出: {err[:500]}")
-        length = int(line.strip())
-        buf = self.proc.stdout.read(length)
-        return json.loads(buf.decode("utf-8"))
+        self.buf.extend(chunk)
 
-    def call(self, **kwargs):
+    def _timeout(self):
+        try:
+            self.proc.kill()
+        except Exception:  # noqa: BLE001
+            pass
+        raise BridgeError("Java 桥响应超时，已终止该连接")
+
+    def _recv(self, timeout=120):
+        deadline = time.monotonic() + timeout
+        while b"\n" not in self.buf:
+            self._fill(deadline)
+        idx = self.buf.index(b"\n")
+        line = bytes(self.buf[:idx]).strip()
+        del self.buf[:idx + 1]
+        if not line:
+            return self._recv(max(0.1, deadline - time.monotonic()))
+        length = int(line)
+        while len(self.buf) < length:
+            self._fill(deadline)
+        payload = bytes(self.buf[:length])
+        del self.buf[:length]
+        return json.loads(payload.decode("utf-8"))
+
+    def call(self, timeout=120, **kwargs):
         self._send(kwargs)
-        resp = self._recv()
+        resp = self._recv(timeout)
         if not resp.get("ok"):
             raise BridgeError(resp.get("error", "未知错误"))
         return resp
 
-    def ping(self):
-        return self.call(action="ping")
+    def ping(self, timeout=3):
+        return self.call(action="ping", timeout=timeout)
 
     def begin(self):
-        return self.call(action="begin")
+        return self.call(action="begin", timeout=30)
 
     def commit(self):
-        return self.call(action="commit")
+        return self.call(action="commit", timeout=30)
 
     def rollback(self):
-        return self.call(action="rollback")
+        return self.call(action="rollback", timeout=30)
 
     def connect(self, url, user=None, password=None, driver=None):
-        return self.call(action="connect", url=url, user=user, password=password, driver=driver)
+        return self.call(action="connect", url=url, user=user, password=password, driver=driver, timeout=20)
 
     def query(self, sql, max_rows=200):
-        return self.call(action="query", sql=sql, maxRows=max_rows)
+        return self.call(action="query", sql=sql, maxRows=max_rows, timeout=180)
 
     def info(self):
-        return self.call(action="info")
+        return self.call(action="info", timeout=30)
 
     def schemas(self):
-        return self.call(action="schemas").get("schemas", [])
+        return self.call(action="schemas", timeout=60).get("schemas", [])
 
     def tables(self, schema=None):
-        return self.call(action="tables", schema=schema).get("tables", [])
+        return self.call(action="tables", schema=schema, timeout=60).get("tables", [])
 
     def columns(self, table, schema=None):
-        return self.call(action="columns", table=table, schema=schema).get("columns", [])
+        return self.call(action="columns", table=table, schema=schema, timeout=60).get("columns", [])
 
     def primaryKeys(self, table, schema=None):
-        return self.call(action="primaryKeys", table=table, schema=schema).get("columns", [])
+        return self.call(action="primaryKeys", table=table, schema=schema, timeout=60).get("columns", [])
 
     def close(self):
         try:
             self._send({"action": "close"})
-            self._recv()
+            self._recv(timeout=3)
         except Exception:  # noqa: BLE001
             pass
         finally:

@@ -18,6 +18,7 @@ CFG = config.load()
 
 BRIDGES = {}
 LOCK = threading.Lock()
+ENTRY_LOCKS = {}
 META_CACHE = {}
 
 
@@ -28,21 +29,38 @@ def entry_by_id(entries, eid):
     return None
 
 
-def get_bridge(entry):
+def _entry_lock(eid):
     with LOCK:
-        b = BRIDGES.get(entry["id"])
+        return ENTRY_LOCKS.setdefault(eid, threading.Lock())
+
+
+def get_bridge(entry):
+    eid = entry["id"]
+    # 只锁同一个数据源；一个库连接慢/卡住时不再拖住其他库
+    with _entry_lock(eid):
+        b = BRIDGES.get(eid)
         if b is not None:
             try:
                 b.ping()
                 return b, None
             except Exception:  # noqa: BLE001
-                BRIDGES.pop(entry["id"], None)
+                BRIDGES.pop(eid, None)
+                try:
+                    b.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        b = None
         try:
             b = jdbc.Bridge(entry["type"], CFG.get("extra_classpath", []))
             info = b.connect(entry["url"], entry["username"], entry["password"], entry["driver"])
-            BRIDGES[entry["id"]] = b
+            BRIDGES[eid] = b
             return b, info
         except jdbc.BridgeError as exc:
+            if b is not None:
+                try:
+                    b.close()
+                except Exception:  # noqa: BLE001
+                    pass
             return None, {"error": str(exc)}
 
 
@@ -55,6 +73,7 @@ def reset_runtime():
             except Exception:  # noqa: BLE001
                 pass
         BRIDGES.clear()
+        ENTRY_LOCKS.clear()
     META_CACHE.clear()
 
 
