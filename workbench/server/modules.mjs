@@ -34,7 +34,7 @@ function normalizeFirefly(t) {
   if (transport === 'http-mcp') throw new Error('streamable_http 型模块 v1 暂不支持');
   return {
     id: t.id, name: t.name, version: t.version || '0.0.0', description: t.description || '',
-    icon: null,
+    icon: t.icon || null,
     transport,
     command: mcp.command,
     args: mcp.args || [],
@@ -332,7 +332,7 @@ export async function stdioRoute(mod, req, res, subPath) {
     const base = '/m/' + mod.id;
     const openTool = JSON.stringify(mod.pages[0].openTool || '');
     const openArgs = JSON.stringify((mod.pages[0].arguments) || {});
-    const html = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>${esc(mod.name)}</title><style>html{--safe-top:env(safe-area-inset-top,0px);--back-gap:10px}html.native{--back-gap:34px}html,body{margin:0;height:100%;background:#0e1116}body{display:flex;flex-direction:column}#bar{display:none;flex:0 0 auto;align-items:center;padding:max(var(--safe-top),var(--back-gap)) 10px 8px;background:#f8fafc;border-bottom:1px solid #e2e8f0;box-shadow:0 2px 8px rgba(15,23,42,.05)}#bar.on{display:flex}#back{-webkit-tap-highlight-color:transparent;touch-action:manipulation;display:inline-flex;align-items:center;justify-content:center;min-height:44px;min-width:92px;font:15px -apple-system,BlinkMacSystemFont,"PingFang SC",system-ui,sans-serif;color:#1f2937;background:transparent;border:0;border-radius:10px;padding:10px 16px;cursor:pointer}#back:hover{background:#e8eef5}#back:active{background:#dde5ee}iframe{flex:1;min-height:0;width:100%;border:0;display:block}</style></head><body><div id="bar"><button id="back" type="button" aria-label="返回">← 返回</button></div><iframe id="f" src="${esc(base + '/raw-page' + query)}"></iframe><script>
+    const html = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>${esc(mod.name)}</title><style>html{--safe-top:env(safe-area-inset-top,0px);--back-gap:10px}html.native{--back-gap:34px}html,body{margin:0;height:100%;background:#fbf8f2}body{display:flex;flex-direction:column}#bar{display:none;flex:0 0 auto;align-items:center;padding:max(var(--safe-top),var(--back-gap)) 10px 8px;background:#faf7f0;border-bottom:1px solid #e8e0d3;box-shadow:0 2px 8px rgba(66,48,27,.04)}#bar.on{display:flex}#back{-webkit-tap-highlight-color:transparent;touch-action:manipulation;display:inline-flex;align-items:center;justify-content:center;min-height:44px;min-width:92px;font:15px -apple-system,BlinkMacSystemFont,"PingFang SC",system-ui,sans-serif;color:#4e473d;background:transparent;border:0;border-radius:10px;padding:10px 16px;cursor:pointer}#back:hover{background:#f3eade}#back:active{background:#eee2d3}iframe{flex:1;min-height:0;width:100%;border:0;display:block}</style></head><body><div id="bar"><button id="back" type="button" aria-label="返回">← 返回</button></div><iframe id="f" src="${esc(base + '/raw-page' + query)}"></iframe><script>
 const bar=document.getElementById('bar'),back=document.getElementById('back');
 const ua=navigator.userAgent;const nativeApp=!!window.Capacitor||(ua.indexOf('Android')>=0&&ua.indexOf('wv')>=0);
 if(nativeApp)document.documentElement.classList.add('native');
@@ -351,6 +351,15 @@ async function callTool(name,args){
 window.addEventListener('message',async(e)=>{
   if(e.source!==f.contentWindow)return;
   const m=e.data;
+  if(m?.type==='workbench:open-link'){
+    let target;
+    try{target=new URL(String(m.url||''));}catch{return;}
+    if(target.protocol!=='http:'&&target.protocol!=='https:')return;
+    const payload={type:'workbench:open-link',url:target.href,title:String(m.title||target.hostname),icon:String(m.icon||'🔗')};
+    if(window.parent!==window)window.parent.postMessage(payload,'*');
+    else location.href=target.href;
+    return;
+  }
   if(!m||m.jsonrpc!=='2.0'||typeof m.method!=='string')return;
   const reply=(result)=>f.contentWindow.postMessage({jsonrpc:'2.0',id:m.id,result},'*');
   const fail=(msg)=>f.contentWindow.postMessage({jsonrpc:'2.0',id:m.id,error:{code:-32603,message:msg}},'*');

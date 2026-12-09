@@ -27,12 +27,32 @@ function outputText(output) {
   return JSON.stringify(output, null, 2);
 }
 
+function attachmentLabel(content) {
+  if (content?.name) return content.name;
+  if (content?.path) return String(content.path).split(/[\\/]/).pop();
+  if (content?.url) return String(content.url).split('/').pop() || '附件';
+  return content?.type || '附件';
+}
+
 export default function Item({ item }) {
   if (!item || !item.type) return null;
 
   if (item.type === 'userMessage') {
-    const text = (item.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
-    return <div className="msg user"><Markdown text={text} /></div>;
+    const content = item.content || [];
+    const text = content.filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+    const attachments = content.filter((c) => c.type && !['text', 'skill'].includes(c.type));
+    return (
+      <div className="msg user">
+        <Markdown text={text} />
+        {attachments.length > 0 && (
+          <div className="sentfiles">
+            {attachments.map((file, i) => (
+              <span className="sentfile" key={i} title={attachmentLabel(file)}>📎<span>{attachmentLabel(file)}</span></span>
+            ))}
+          </div>
+        )}
+      </div>
+    );
   }
 
   if (item.type === 'agentMessage') {

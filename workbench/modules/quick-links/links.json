@@ -1,0 +1,11 @@
+{
+  "links": [
+    {
+      "id": "indicator-model-manage",
+      "name": "指标模型管理",
+      "description": "指标平台 · 模型管理",
+      "icon": "📊",
+      "url": "http://10.1.192.207/indicator/model/manage/index"
+    }
+  ]
+}

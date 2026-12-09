@@ -1,0 +1,18 @@
+manifest_version = 1
+id = "quick-links"
+name = "常用链接"
+version = "0.1.0"
+host_api = "1"
+icon = "🔗"
+description = "集中打开常用内部系统，点击后在工作台标签中展示。"
+call_timeout_secs = 30
+
+[mcp]
+transport = "stdio"
+command = "python3"
+args = ["server.py"]
+
+[[pages]]
+id = "links"
+title = "常用链接"
+open_tool = "list_links"

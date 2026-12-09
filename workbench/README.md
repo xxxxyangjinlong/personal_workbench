@@ -23,6 +23,9 @@
   电脑端改了权限，网页选择器会实时同步（监听 `thread/settings/updated`）。选「询问批准/
   自动批准」后，审批请求会以黄色横条出现在输入框上方，点批准/拒绝即可放行
   （回执形状是标准 JSON-RPC `{id, result:{decision}}`，不要带 method 标签）。
+- **文件附件**：网页端与手机端共用同一套上传能力，图片、音频和普通文档都可以选择、粘贴或拖入；
+  网关落盘后分别以 `localImage`、`localAudio`、`mention` 传给 app-server。普通文档还会把本机
+  绝对路径写入用户消息，因为部分自定义模型/网关不会把仅有的 `mention` 项送进模型上下文。
 
 ```
 手机浏览器 → Node 网关(登录) → SSE/WS → codex app-server(JSON-RPC) → 本机 Thread/终端/FS
@@ -105,11 +108,13 @@ calendar 演示页面 + SQLite 存储 + 定时任务（daily-check 默认停用�
 `vpn_doctor` 做环境体检，断线后不会自动重连。实际配置与日志在
 `data/modules/motionpro-vpn/`，密码仍保存在 macOS 钥匙串。
 
-小红书模块（`modules/xhs/`）自管：雷达每日扫描的失败重试、周历发帖的时段状态机、题库/人物池。
-数据目录：`data/modules/xhs/`（autopost-state.json、榜单快照）。配置在 `modules/xhs/xhs-config.mjs`
-（env 可覆盖）。由 launchd `com.yangjinlong.xhs-service` 独立运行（node --watch，改模块代码只重启它自己）；
-手动方式：`modules/xhs/start.sh` / `stop.sh`。模块 API：`GET /indicator`、`POST /jobs/radar-scan`、
-`GET/POST /api/xhs-radar*`（经宿主代理时路径为 `/m/xhs/...`）。
+人物线模块（`modules/figure-line/`）每天 `07:20` 生成本地稿件和 6 图，不访问任何社交平台。
+完成后页面提供标题、正文和标签复制按钮，由人工检查并发布。数据在
+`data/modules/figure-line/`，稿件在 `~/workProjects/人物线-日更/`。
+由 launchd `com.yangjinlong.figure-line` 独立运行，手动方式：`modules/figure-line/start.sh` / `stop.sh`。
+
+常用链接模块（`modules/quick-links/`）在首页和桌面侧栏提供统一入口，链接配置在
+`modules/quick-links/links.json`，点击后作为工作台内部标签打开目标系统。
 
 ## 后续（frp 公网）
 
@@ -121,7 +126,7 @@ calendar 演示页面 + SQLite 存储 + 定时任务（daily-check 默认停用�
 - `POST /api/login` {token}
 - `GET  /api/threads`  `POST /api/threads`
 - `GET  /api/threads/:id`  `GET /api/threads/:id/turns`
-- `POST /api/threads/:id/turns` {text, model?}
+- `POST /api/threads/:id/turns` {text, files?, model?}（`files` 为 `{name,type,dataUrl}`，单文件≤50 MB）
 - `POST /api/threads/:id/interrupt`
 - `GET  /api/models`
 - `GET/POST /api/projects`  `PATCH/DELETE /api/projects/:id`（项目列表/新建/改名换目录/删除分组）

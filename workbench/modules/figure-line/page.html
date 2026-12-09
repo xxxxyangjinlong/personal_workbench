@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>人物线日更</title>
+<style>
+  :root{--bg:#080a0f;--panel:rgba(255,255,255,.052);--panel2:rgba(255,255,255,.08);--bd:rgba(255,255,255,.09);--fg:#edf0f5;--muted:#8e96a7;--faint:#626a79;--gold:#d9b978;--gold2:#efddb1;--ok:#66cda8;--warn:#e7b465;--err:#ff8189;--safe-top:env(safe-area-inset-top);--safe-bottom:env(safe-area-inset-bottom)}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{margin:0;min-height:100dvh;color:var(--fg);font:15px/1.6 -apple-system,BlinkMacSystemFont,"SF Pro Display","PingFang SC","Microsoft YaHei",sans-serif;background:radial-gradient(900px 600px at 100% 0,rgba(217,185,120,.12),transparent 58%),radial-gradient(700px 500px at -10% 20%,rgba(76,108,196,.11),transparent 58%),var(--bg);-webkit-font-smoothing:antialiased}
+  button{font:inherit;color:inherit;cursor:pointer;border:none}
+  button:disabled{cursor:default;opacity:.42}
+  .wrap{max-width:860px;margin:0 auto;padding:0 14px calc(36px + var(--safe-bottom))}
+  header{position:sticky;top:0;z-index:10;margin:0 -14px 14px;padding:calc(14px + var(--safe-top)) 16px 13px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--bd);background:rgba(8,10,15,.88);-webkit-backdrop-filter:blur(22px) saturate(150%);backdrop-filter:blur(22px) saturate(150%)}
+  .hlogo{width:34px;height:34px;border-radius:11px;display:grid;place-items:center;background:linear-gradient(145deg,rgba(239,221,177,.2),rgba(217,185,120,.07));border:1px solid rgba(217,185,120,.24);font-size:18px}
+  .hback{width:34px;height:34px;flex:none;border-radius:11px;display:grid;place-items:center;background:rgba(255,255,255,.045);border:1px solid var(--bd);color:var(--gold2);font-size:19px;padding:0}
+  .hback:active{transform:translateY(1px);background:rgba(255,255,255,.08)}
+  .hcopy{display:flex;flex-direction:column;line-height:1.25}.hcopy b{font-size:15px;letter-spacing:.02em}.hcopy span{font-size:10.5px;color:var(--muted);letter-spacing:.08em;text-transform:uppercase}
+  .spacer{flex:1}.clock{font-size:11px;color:var(--muted);border:1px solid var(--bd);padding:5px 9px;border-radius:99px;background:rgba(255,255,255,.025)}
+  .hlogin{font-size:10.5px;color:var(--muted);border:1px solid var(--bd);padding:5px 9px;border-radius:99px;background:rgba(255,255,255,.025);white-space:nowrap}
+  .sched{display:grid;grid-template-columns:1.08fr 1.92fr;gap:7px;margin-bottom:12px}
+  .sched div{padding:10px 8px;text-align:center;border:1px solid var(--bd);border-radius:12px;background:rgba(255,255,255,.025)}
+  .sched b{display:block;font-size:15px;color:var(--gold2);font-variant-numeric:tabular-nums}.sched span{font-size:10.5px;color:var(--faint)}
+  .card{border:1px solid var(--bd);border-radius:20px;background:linear-gradient(155deg,rgba(255,255,255,.055),rgba(255,255,255,.018));box-shadow:0 1px 0 rgba(255,255,255,.035) inset,0 18px 48px rgba(0,0,0,.24);overflow:hidden}
+  .card + .card{margin-top:12px}
+  .hero{padding:18px 17px 15px;border-bottom:1px solid var(--bd)}
+  .row{display:flex;align-items:center;gap:8px}.status{font-size:10.5px;font-weight:650;letter-spacing:.04em;padding:4px 9px;border-radius:99px;background:rgba(255,255,255,.06);color:var(--muted);border:1px solid var(--bd)}
+  .status.ready{color:var(--gold2);background:rgba(217,185,120,.12);border-color:rgba(217,185,120,.25)}
+  .status.approved{color:var(--ok);background:rgba(102,205,168,.1);border-color:rgba(102,205,168,.22)}
+  .status.drafting,.status.publishing{color:var(--warn);background:rgba(231,180,101,.1);border-color:rgba(231,180,101,.22)}
+  .status.published{color:var(--ok);background:rgba(102,205,168,.1);border-color:rgba(102,205,168,.22)}
+  .status.publish_failed,.status.draft_failed{color:var(--err);background:rgba(255,129,137,.1);border-color:rgba(255,129,137,.22)}
+  .period{margin-left:auto;font-size:11px;color:var(--faint);font-variant-numeric:tabular-nums}
+  .person{margin:15px 0 0;font:600 25px/1.25 "Songti SC","STSong",serif;letter-spacing:.01em}.person small{font:400 12px/1.4 "PingFang SC",sans-serif;color:var(--muted);margin-left:7px;letter-spacing:.03em}
+  .title{margin:7px 0 0;font-size:16px;font-weight:600;color:#f4f1ea;line-height:1.55}.meta{margin-top:8px;display:flex;flex-wrap:wrap;gap:9px;color:var(--faint);font-size:11px}
+  .progress{height:3px;border-radius:99px;background:rgba(255,255,255,.055);margin-top:14px;overflow:hidden}.progress i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--gold),var(--gold2));transition:width .35s}
+  .tiny{margin-top:7px;font-size:10.5px;color:var(--faint)}
+  .body{padding:17px;border-bottom:1px solid var(--bd)}
+  .content{white-space:pre-wrap;color:#d7dae1;font:15px/1.85 "Songti SC","STSong",serif;letter-spacing:.015em;max-height:480px;overflow:auto;padding-right:4px}
+  .content.expanded{max-height:none}
+  .more{margin-top:10px;background:transparent;color:var(--gold2);font-size:11.5px;padding:3px 0}
+  .images{padding:15px 17px 17px;border-bottom:1px solid var(--bd)}.images h3,.facts h3{margin:0 0 10px;font-size:11px;color:var(--faint);font-weight:600;letter-spacing:.09em;text-transform:uppercase}
+  .igrid{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}.igrid button{padding:0;border-radius:10px;overflow:hidden;border:1px solid var(--bd);background:#151820;aspect-ratio:3/4}.igrid img{display:block;width:100%;height:100%;object-fit:cover}
+  .facts{padding:14px 17px;border-bottom:1px solid var(--bd);font-size:11.5px;color:var(--muted)}.facts ul{margin:0;padding-left:17px}.facts li+li{margin-top:3px}
+  .actions{display:grid;grid-template-columns:1fr 1fr;gap:9px;padding:15px 17px 17px}.actions.single{grid-template-columns:1fr}
+  .actions a.btn{display:flex;align-items:center;justify-content:center;text-decoration:none}
+  .btn{border-radius:12px;padding:12px 12px;font-size:13px;font-weight:650;background:var(--panel2);border:1px solid var(--bd);min-height:46px}.btn.primary{color:#171207;border-color:transparent;background:linear-gradient(135deg,#f0dfb3,#d7b46f 55%,#bd914c);box-shadow:0 1px 0 rgba(255,255,255,.36) inset}.btn.good{color:#06140f;background:linear-gradient(135deg,#8ee2c1,#5fc59e);border-color:transparent}.btn.danger{color:var(--err);background:rgba(255,129,137,.07);border-color:rgba(255,129,137,.18)}.btn.ghost{background:transparent;color:var(--muted)}
+  .empty{padding:44px 20px;text-align:center}.empty .ico{font-size:34px;opacity:.62}.empty h2{font:600 21px/1.4 "Songti SC","STSong",serif;margin:12px 0 6px}.empty p{color:var(--muted);font-size:12.5px;margin:0 auto 17px;max-width:390px}
+  .next{padding:14px 17px;display:flex;align-items:center;gap:10px;font-size:12px;color:var(--muted)}.next b{color:var(--gold2);font-weight:600;margin-left:auto}
+  .notice{padding:11px 13px;margin-bottom:12px;border-radius:12px;border:1px solid rgba(217,185,120,.17);background:rgba(217,185,120,.07);color:#cfc4aa;font-size:11.5px}
+  .toast{position:fixed;left:50%;bottom:calc(22px + var(--safe-bottom));z-index:50;transform:translate(-50%,18px);opacity:0;pointer-events:none;background:rgba(24,27,35,.96);border:1px solid var(--bd);border-radius:99px;padding:10px 16px;font-size:12px;box-shadow:0 12px 38px rgba(0,0,0,.35);transition:.22s}.toast.on{opacity:1;transform:translate(-50%,0)}
+  .lightbox{position:fixed;inset:0;z-index:60;background:rgba(4,5,8,.95);display:none;align-items:center;justify-content:center;padding:18px}.lightbox.on{display:flex}.lightbox img{max-width:100%;max-height:100%;object-fit:contain;border-radius:8px}.lightbox button{position:absolute;top:calc(15px + var(--safe-top));right:16px;background:rgba(255,255,255,.11);border-radius:99px;width:38px;height:38px;font-size:19px}
+  @media (min-width:700px){.wrap{padding-left:20px;padding-right:20px}.card{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.hero,.body,.facts,.actions{grid-column:1}.images{grid-column:2;grid-row:1/span 4;border-bottom:0;border-left:1px solid var(--bd)}.igrid{grid-template-columns:repeat(2,1fr)}.actions{grid-column:1}.next{grid-column:1/span 2}}
+</style>
+<style>
+  :root{--bg:#fbf8f2;--panel:#fffdf9;--panel2:#f8f2e9;--bd:#e8e0d3;--fg:#2e2922;--muted:#82796b;--faint:#a39a8c;--gold:#d97831;--gold2:#a6541e;--accent-ink:#a6541e;--ok:#5c8b70;--warn:#b9792f;--err:#c45d5d}
+  body{background:radial-gradient(900px 600px at 100% 0,rgba(233,164,91,.15),transparent 58%),radial-gradient(700px 500px at -10% 20%,rgba(132,157,124,.08),transparent 58%),var(--bg)}
+  header{border-bottom-color:var(--bd);background:rgba(250,247,240,.9)}
+  .hlogo{border-color:#f0d9be;background:linear-gradient(145deg,#fce8d2,#f5d8ba)}
+  .hback{border-color:var(--bd);background:#fffdf9;color:var(--accent-ink)}
+  .hback:active{background:#f8f1e6}
+  .clock{color:var(--muted);border-color:var(--bd);background:rgba(255,253,249,.7)}
+  .sched div{border-color:var(--bd);background:#fffdf9;box-shadow:0 1px 2px rgba(66,48,27,.03)}
+  .sched b{color:var(--accent-ink)}
+  .card{border-color:var(--bd);background:linear-gradient(155deg,#fffdf9,#faf6ee);box-shadow:0 1px 2px rgba(66,48,27,.035),0 12px 34px rgba(66,48,27,.05)}
+  .hero,.body,.images,.facts{border-color:var(--bd)}
+  .status{color:var(--muted);border-color:var(--bd);background:#f7f1e7}
+  .status.ready{color:var(--accent-ink);border-color:#efd4b8;background:#fcf0e2}
+  .status.approved,.status.published{color:var(--ok);border-color:#d9e6dd;background:#eff5f1}
+  .status.drafting,.status.publishing{color:var(--warn);border-color:#eed9b8;background:#fbf2e4}
+  .status.publish_failed,.status.draft_failed{color:var(--err);border-color:#eed3d3;background:#fbefef}
+  .title{color:var(--fg)}
+  .progress{background:#f0e8dd}.progress i{background:linear-gradient(90deg,#d97831,#e5a260)}
+  .content{color:var(--fg-dim)}
+  .more{color:var(--accent-ink)}
+  .images h3,.facts h3{color:var(--faint)}
+  .igrid button{border-color:var(--bd);background:#fbf5eb}.igrid img{background:#fbf5eb}
+  .facts{color:var(--muted)}
+  .btn{color:var(--fg-dim);border-color:var(--bd);background:#fffdf9;box-shadow:0 1px 2px rgba(66,48,27,.03)}
+  .btn.primary{color:#fffdf9;background:linear-gradient(135deg,#e58c43,#d6762c 58%,#c56624);box-shadow:0 1px 0 rgba(255,255,255,.22) inset}
+  .btn.good{color:#fffdf9;background:linear-gradient(135deg,#79a98a,#5c8b70)}
+  .btn.danger{color:var(--err);border-color:#eed3d3;background:#fbefef}
+  .btn.ghost{color:var(--muted);background:transparent}
+  .empty p,.next{color:var(--muted)}.next b{color:var(--accent-ink)}
+  .notice{border-color:#efd9bf;background:#fbf2e5;color:#73582f}
+  .toast{color:#fffdf9;border-color:#4e463b;background:rgba(55,48,39,.96);box-shadow:0 12px 38px rgba(55,42,24,.2)}
+  .empty .ico{color:var(--accent)}
+  @media (max-width:699px){.card{box-shadow:0 1px 2px rgba(66,48,27,.035),0 8px 24px rgba(66,48,27,.04)}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header><button class="hback" id="backBtn" type="button" aria-label="返回工作台" title="返回工作台">←</button><div class="hlogo">🕯️</div><div class="hcopy"><b>人物线日更</b><span>one source · one life</span></div><div class="spacer"></div><button class="hlogin" id="loginBtn" type="button">小红书登录</button><div class="clock" id="clock">--:--</div></header>
+  <div class="sched"><div><b>07:20</b><span>写稿 / 出图</span></div><div><b>完成后</b><span>校验并自动发布</span></div></div>
+  <div class="notice" id="notice">07:20 开始写稿、出图；服务端校验通过后直接公开发布，不再等待确认。</div>
+  <main id="main"><div class="card"><div class="empty"><div class="ico">…</div><h2>正在读取今日草稿</h2></div></div></main>
+  <div class="card next" id="next"></div>
+</div>
+<div class="toast" id="toast"></div>
+<div class="lightbox" id="lightbox"><button type="button" id="closeLightbox">×</button><img id="lightboxImage" alt="人物线配图"></div>
+<script>
+const $ = (s) => document.querySelector(s);
+const TOKEN = new URLSearchParams(location.search).get('token') || '';
+let DATA = null;
+let TOAST_TIMER = null;
+let POLL_TIMER = null;
+let EXPANDED = false;
+
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function toast(text){$('#toast').textContent=text;$('#toast').classList.add('on');clearTimeout(TOAST_TIMER);TOAST_TIMER=setTimeout(()=>$('#toast').classList.remove('on'),2500);}
+function statusLabel(s){return ({drafting:'写作中',draft_failed:'写稿失败',ready:'待自动发布',approved:'待自动发布',publishing:'正在发布',published:'已发布',publish_failed:'发布重试中'}[s]||s||'未开始');}
+function fmtClock(ts){if(!ts)return '';const d=new Date(ts);return `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;}
+function elapsedText(ts){if(!ts)return '';const m=Math.max(0,Math.floor((Date.now()-ts)/60000));return m<1?'刚刚开始':`已写 ${m} 分钟`;}
+function withToken(path){if(!TOKEN)return path;return path+(path.includes('?')?'&':'?')+'token='+encodeURIComponent(TOKEN);}
+async function api(path, body){const r=await fetch(withToken(path),{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:undefined,body:body?JSON.stringify(body):undefined});const j=await r.json().catch(()=>({}));if(!r.ok||j.error)throw new Error(j.error||`HTTP ${r.status}`);return j;}
+
+function render(d){
+  DATA=d;
+  const c=d.current;
+  if(d.scheduledToday){$('#notice').textContent=`今天已有定时稿：第 ${d.scheduledToday.index} 期 ${d.scheduledToday.person}，自动写稿暂停一天。`;}
+  else{$('#notice').textContent='07:20 开始写稿、出图；服务端校验通过后直接公开发布，不再等待确认。';}
+  if(!c){
+    $('#main').innerHTML=d.scheduledToday
+      ?`<div class="card"><div class="empty"><div class="ico">🕯️</div><h2>今天已有稿件记录</h2><p>第 ${d.scheduledToday.index} 期 · ${esc(d.scheduledToday.person)}。人物线今天不再另起一篇。</p></div></div>`
+      :`<div class="card"><div class="empty"><div class="ico">🕯️</div><h2>今天还没有草稿</h2><p>07:20 自动写稿、出图，随后直接发布。也可以现在提前生成。</p><button class="btn primary" id="draftBtn">立即生成今日草稿</button></div></div>`;
+    $('#draftBtn')?.addEventListener('click',()=>startDraft(false));
+  }else{
+    const pct=c.status==='drafting'?Math.min(92,Math.round((Date.now()-c.startedAt)/Math.max(1,c.deadlineAt-c.startedAt)*100)):c.status==='publishing'?96:(c.charCount?100:0);
+    const canDraft=['draft_failed','published'].includes(c.status);
+    $('#main').innerHTML=`<div class="card">
+      <div class="hero">
+        <div class="row"><span class="status ${esc(c.status)}">${esc(statusLabel(c.status))}</span><span class="period">${esc(c.date)} · 第 ${String(c.index).padStart(2,'0')} 期</span></div>
+        <h2 class="person">${esc(c.person)}<small>${c.status==='drafting'?'正在长成一篇文章':esc(c.charCount?`正文 ${c.charCount} / 1000${c.storyCharCount?` · 全篇约 ${c.storyCharCount} 字`:''}`:'')}</small></h2>
+        <div class="title">${esc(c.title||'标题还在路上')}</div>
+        <div class="meta"><span>${c.status==='drafting'?esc(elapsedText(c.startedAt)+' · 写稿与出图中'):c.status==='ready'?'内容已校验，正在等待自动发布':c.status==='publishing'?'正在上传 3 图并公开发布':c.status==='published'?esc(c.publishedAt?`${c.visibility||'公开可见'} · ${new Date(c.publishedAt).toLocaleString('zh-CN',{hour12:false})}`:'已公开发布'):c.status==='publish_failed'?esc(c.publishError||'发布失败，将自动重试'):c.status==='draft_failed'?esc(c.publishError||'这次没有写出完整稿件'):'内容已落盘'}</span></div>
+        <div class="progress"><i style="width:${pct}%"></i></div>
+        <div class="tiny">${c.threadId?'会话 '+esc(c.threadId.slice(0,8))+' · ':''}${esc(c.dir||'')}</div>
+      </div>
+      <div class="body">${c.content?`<div class="content ${EXPANDED?'expanded':''}">${esc(c.content)}</div><button class="more" id="moreBtn">${EXPANDED?'收起':'展开全文'}</button>`:'<div class="content">稿子还在写。这里会在正文落盘后出现预览。</div>'}</div>
+      ${c.images&&c.images.length?`<div class="images"><h3>${c.images.length} 图预览</h3><div class="igrid">${c.images.map(im=>`<button type="button" data-img="${esc(withToken(im.url))}"><img src="${esc(withToken(im.url))}" alt="第 ${im.index} 张"></button>`).join('')}</div></div>`:''}
+      ${c.factSources&&c.factSources.length?`<div class="facts"><h3>史料锚点</h3><ul>${c.factSources.map(s=>`<li>${esc(s)}</li>`).join('')}</ul></div>`:''}
+      ${c.status==='published'&&c.noteUrl?`<div class="actions single"><a class="btn good" href="${esc(c.noteUrl)}" target="_blank" rel="noopener">打开小红书笔记</a></div>`:c.status==='publish_failed'?`<div class="actions"><button class="btn good" id="publishBtn">立即重试发布</button><button class="btn" id="loginQrBtn">获取登录二维码</button></div>`:canDraft?`<div class="actions single"><button class="btn" id="draftBtn">重新生成</button></div>`:''}
+    </div>`;
+    $('#moreBtn')?.addEventListener('click',()=>{EXPANDED=!EXPANDED;render(DATA);});
+    document.querySelectorAll('[data-img]').forEach((b)=>b.onclick=()=>openLightbox(b.dataset.img));
+    $('#publishBtn')?.addEventListener('click',()=>retryPublish());
+    $('#loginQrBtn')?.addEventListener('click',()=>showLoginQr());
+    $('#draftBtn')?.addEventListener('click',()=>startDraft(true));
+  }
+  $('#next').innerHTML=d.next?`<span>下一期</span><span>第 ${String(d.next.index).padStart(2,'0')} 期 · ${esc(d.next.person)}</span><b>${esc(d.next.hook||'')}</b>`:'<span>十期选题已用完，需要补充选题表</span>';
+  clearTimeout(POLL_TIMER);
+  if(c&&['drafting','ready','approved','publishing','publish_failed'].includes(c.status)) POLL_TIMER=setTimeout(load,5000);
+}
+
+function openLightbox(url,qr=false){const im=$('#lightboxImage');im.src=url;im.style.width=qr?'min(76vw,360px)':'auto';im.style.imageRendering=qr?'pixelated':'auto';$('#lightbox').classList.add('on');}
+function goBack(){
+  if (window.parent && window.parent !== window) {
+    window.parent.postMessage({ type: 'workbench:back', id: 'figure-line' }, location.origin);
+    return;
+  }
+  location.href = '/' + (TOKEN ? `?token=${encodeURIComponent(TOKEN)}` : '');
+}
+async function load(){try{render(await api('api/figure-line/status'));}catch(e){$('#main').innerHTML=`<div class="card"><div class="empty"><div class="ico">!</div><h2>读取失败</h2><p>${esc(e.message)}</p><button class="btn" onclick="load()">重试</button></div></div>`;}}
+async function startDraft(force=false){try{const r=await api('api/figure-line/draft',{force});toast(r.skipped?'今日草稿已存在':`已开始写 ${r.current?.person||'今日人物'}`);await load();}catch(e){toast('启动失败：'+e.message);}}
+async function retryPublish(){try{const r=await api('api/figure-line/publish',{force:true});toast(r.ok?'已重新提交发布':(r.error||'发布未完成'));await load();}catch(e){toast('重试失败：'+e.message);}}
+async function showLoginQr(){try{const r=await api('api/figure-line/login-qr',{});openLightbox(`data:${r.mimeType||'image/png'};base64,${r.data}`,true);toast(r.message||'请用小红书 App 扫码');}catch(e){toast('二维码获取失败：'+e.message);}}
+$('#closeLightbox').onclick=()=>$('#lightbox').classList.remove('on');
+$('#lightbox').onclick=(e)=>{if(e.target.id==='lightbox')$('#lightbox').classList.remove('on');};
+$('#loginBtn').onclick=showLoginQr;
+$('#backBtn').onclick=goBack;
+setInterval(()=>{const d=new Date();$('#clock').textContent=`${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;},1000);
+load();
+</script>
+</body>
+</html>

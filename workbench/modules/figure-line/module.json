@@ -1,0 +1,16 @@
+{
+  "id": "figure-line",
+  "name": "人物线日更",
+  "version": "1.1.0",
+  "icon": "🕯️",
+  "description": "每天 07:20 自动写 1000 字以内的故事、生成 3 图；校验通过后直接公开发布到小红书，失败自动重试。",
+  "transport": "http",
+  "baseUrl": "http://127.0.0.1:8791",
+  "pages": [
+    { "id": "review", "title": "人物线日更", "path": "/page" }
+  ],
+  "jobs": [
+    { "id": "daily-draft", "cron": "20 7 * * *", "tz": "Asia/Shanghai", "enabledByDefault": true, "path": "/jobs/draft" }
+  ],
+  "indicator": { "path": "/indicator", "refresh": 60 }
+}

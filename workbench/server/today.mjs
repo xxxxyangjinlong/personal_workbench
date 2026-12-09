@@ -1,11 +1,9 @@
-// 「今日一屏」数据聚合：今天的会话活动、token 累计（事件推算）、模块状态、机器状态。
-// 小红书等能力已拆为独立模块（modules/<id>/），本文件通过模块宿主的 indicator 读取其状态。
+// 「今日一屏」数据聚合：今天的会话活动、token 累计（事件推算）和机器状态。
 import { readFileSync, writeFileSync, mkdirSync, statfsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
-import { getIndicator, getModule, modulePageUrl } from './modules.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const USAGE_FILE = path.join(__dirname, '..', 'data', 'today-usage.json');
@@ -37,22 +35,6 @@ export function noteTokenUsage(m) {
 function todayTokens() {
   if (usage.date !== dayStr()) return 0;
   return Object.values(usage.threads).reduce((s, t) => s + Math.max(0, (t.last || 0) - (t.first || 0)), 0);
-}
-
-// —— 模块状态（小红书等）：读模块宿主的 indicator 缓存，模块离线时降级显示 ——
-function moduleBlock() {
-  const m = getModule('xhs');
-  if (!m || !m.enabled) return { enabled: false };
-  const ind = getIndicator('xhs');
-  if (ind.offline) return { enabled: true, offline: true, pageUrl: modulePageUrl('xhs'), label: m.name, icon: m.icon };
-  return {
-    enabled: true, offline: false, pageUrl: modulePageUrl('xhs'), label: ind.label || m.name, icon: ind.icon || m.icon,
-    scanning: !!ind.scanning, lastError: ind.lastError || null,
-    today: ind.today || [], next: ind.next || null,
-    last: ind.last ? { date: ind.last.date, slot: ind.last.slot, kw: ind.last.kw, type: ind.last.type, typeLabel: ind.last.typeLabel || ind.last.type } : null,
-    pool: ind.pool || { total: 0, used: 0, left: 0 },
-    top: ind.top || [], snapshotDate: ind.snapshotDate || null,
-  };
 }
 
 // —— 机器状态 ——
@@ -115,7 +97,6 @@ export async function todayData({ codex, running = [] }) {
       })),
     },
     tokens: { today: todayTokens() },
-    xhs: moduleBlock(),
     system: await systemBlock(),
   };
 }

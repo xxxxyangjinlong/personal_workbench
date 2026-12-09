@@ -7,6 +7,8 @@ import Desktop from './components/Desktop.jsx';
 import Sessions from './components/Sessions.jsx';
 import ThreadView from './components/ThreadView.jsx';
 import External from './components/External.jsx';
+import ModuleView from './components/ModuleView.jsx';
+import LinkView from './components/LinkView.jsx';
 
 function useWide(query = '(min-width: 900px)') {
   const [wide, setWide] = useState(() => (typeof window !== 'undefined' ? window.matchMedia(query).matches : false));
@@ -46,6 +48,20 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (wide) return undefined;
+    const onMessage = (event) => {
+      if (event.origin !== location.origin || event.data?.type !== 'workbench:open-link') return;
+      let url;
+      try { url = new URL(String(event.data.url || '')); } catch { return; }
+      if (!['http:', 'https:'].includes(url.protocol)) return;
+      const link = { name: 'link', url: url.href, title: String(event.data.title || url.hostname || '内部链接') };
+      setView((current) => ({ ...link, from: current }));
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [wide]);
+
+  useEffect(() => {
     if (!token) return;
     api.models().then((r) => setModels((r.data || []).filter((m) => !m.hidden))).catch(() => {});
   }, [token]);
@@ -64,6 +80,7 @@ export default function App() {
           onOpenCodex={() => setView({ name: 'codex' })}
           onOpenThread={(id) => setView({ name: 'thread', id, from: 'home' })}
           onOpenService={(s) => setView({ name: 'external', service: s })}
+          onOpenModule={(module, page) => setView({ name: 'module', module, page })}
           onLogout={logout}
         />
       )}
@@ -79,6 +96,8 @@ export default function App() {
         />
       )}
       {view.name === 'external' && <External service={view.service} onBack={() => setView({ name: 'home' })} />}
+      {view.name === 'module' && <ModuleView module={view.module} page={view.page} onBack={() => setView({ name: 'home' })} />}
+      {view.name === 'link' && <LinkView url={view.url} title={view.title} onBack={() => setView(view.from || { name: 'home' })} />}
     </div>
   );
 }

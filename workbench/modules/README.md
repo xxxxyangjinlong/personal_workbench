@@ -101,7 +101,7 @@ enabled_by_default = false
 - indicator 每 `refresh` 秒 `GET baseUrl + path`。
 - 代理只处理 JSON body，文件上传等 multipart 请求需要模块自己暴露端口或走独立地址。
 
-参考实现：`xhs/`（独立 Node 服务，端口 8790）。
+参考实现：`figure-line/`（独立 Node 服务，端口 8791）。
 
 ## 调试接口
 

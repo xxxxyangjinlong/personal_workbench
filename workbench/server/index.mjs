@@ -275,36 +275,87 @@ app.get('/api/threads/:id', auth, async (req, res) => {
 app.get('/api/threads/:id/turns', auth, async (req, res) => {
   try {
     await codex.ensureReady();
-    res.json(await codex.request('thread/turns/list', {
+    const params = {
       threadId: req.params.id, limit: Number(req.query.limit || 50),
       sortDirection: req.query.sortDirection || 'asc', itemsView: req.query.itemsView || 'full',
-    }));
+    };
+    if (req.query.cursor) params.cursor = String(req.query.cursor);
+    res.json(await codex.request('thread/turns/list', params));
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-// 把前端上传的 base64 图片落到本机临时文件，再用 localImage 传给 codex app-server
+// 把前端上传的 base64 附件落到本机临时文件，再转成 app-server 的输入项。
+// 图片/音频走专用类型，其余文件走 mention，Codex 可以直接按路径读取。
 const UPLOAD_DIR = path.join(os.tmpdir(), 'codex-mobile-uploads');
-function saveImages(images) {
-  if (!Array.isArray(images) || !images.length) return [];
+const MAX_FILE_BYTES = 50 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = 55 * 1024 * 1024;
+
+function uploadExt(name, mime) {
+  const fromName = String(name || '').split(/[\\/]/).pop().match(/\.([a-zA-Z0-9]{1,10})$/);
+  if (fromName) return fromName[1].toLowerCase();
+  const fromMime = String(mime || '').split('/')[1]?.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 10);
+  if (fromMime === 'jpeg') return 'jpg';
+  return fromMime || 'bin';
+}
+
+function saveAttachments(images, files) {
+  const list = [...(Array.isArray(images) ? images : []), ...(Array.isArray(files) ? files : [])];
+  if (!list.length) return { input: [], notes: [] };
   mkdirSync(UPLOAD_DIR, { recursive: true });
-  const out = [];
-  for (const img of images) {
-    const raw = img?.dataUrl || img?.url || '';
-    const m = /^data:([^;]+);base64,(.*)$/s.exec(raw);
+  const input = [];
+  const notes = [];
+  let total = 0;
+  for (const item of list) {
+    const raw = item?.dataUrl || item?.url || '';
+    const m = /^data:([^;,]+)?(?:;[^,]*)?;base64,([\s\S]*)$/.exec(raw);
     if (!m) continue;
-    let ext = (m[1].split('/')[1] || 'png').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 5) || 'png';
-    if (ext === 'jpeg') ext = 'jpg';
+    const mime = String(item?.type || m[1] || 'application/octet-stream').toLowerCase();
+    let buf;
+    try { buf = Buffer.from(m[2], 'base64'); } catch { continue; }
+    if (!buf.length) continue;
+    total += buf.length;
+    if (buf.length > MAX_FILE_BYTES || total > MAX_UPLOAD_BYTES) {
+      const err = new Error('上传文件过大：单个文件不超过 50 MB，单次合计不超过 55 MB。');
+      err.code = 'upload_too_large';
+      throw err;
+    }
+    const originalName = (String(item?.name || '').split(/[\\/]/).pop() || `附件.${uploadExt('', mime)}`).replace(/[\u0000-\u001f]/g, '').slice(0, 200);
+    const ext = uploadExt(originalName, mime);
     const file = path.join(UPLOAD_DIR, `${randomUUID()}.${ext}`);
-    try { writeFileSync(file, Buffer.from(m[2], 'base64')); out.push({ type: 'localImage', path: file }); } catch {}
+    try {
+      writeFileSync(file, buf);
+      if (/^image\//.test(mime)) input.push({ type: 'localImage', path: file });
+      else if (/^audio\//.test(mime)) input.push({ type: 'localAudio', path: file });
+      else input.push({ type: 'mention', name: originalName, path: file });
+      notes.push({ name: originalName, path: file, mime, size: buf.length, media: /^(image|audio)\//.test(mime) });
+    } catch {}
   }
-  return out;
+  return { input, notes };
+}
+
+// app-server 的 mention 目前主要供客户端展示，部分模型/网关不会把它送进模型上下文。
+// 普通文件额外写入一条可见的路径说明，确保模型至少知道文件存在并能直接读取。
+function attachmentContext(notes) {
+  if (!notes.length) return '';
+  const lines = ['【本轮上传的附件】'];
+  for (const item of notes) {
+    const kind = item.media ? (/^image\//.test(item.mime) ? '图片' : '音频') : '文件';
+    lines.push(`- ${kind}：${item.name}`);
+    lines.push(`  本机路径：${item.path}`);
+    lines.push(`  类型：${item.mime || '未知'}，大小：${item.size} 字节`);
+  }
+  lines.push('普通文件请先读取上面的本机路径，再回答用户的问题；图片、音频已作为附件一并传入。');
+  return lines.join('\n');
 }
 
 async function startTurn(threadId, body) {
-  const { text, model, sandbox, approvalPolicy, images } = body || {};
+  const { text, model, sandbox, approvalPolicy, images, files } = body || {};
   const input = [];
-  if (text && String(text).trim()) input.push({ type: 'text', text, text_elements: [] });
-  input.push(...saveImages(images));
+  const saved = saveAttachments(images, files);
+  const userText = text == null ? '' : String(text);
+  const prompt = [userText.trimEnd(), attachmentContext(saved.notes)].filter((part) => part.trim()).join('\n\n');
+  if (prompt.trim()) input.push({ type: 'text', text: prompt, text_elements: [] });
+  input.push(...saved.input);
   if (!input.length) input.push({ type: 'text', text: '', text_elements: [] });
   const params = {
     threadId, input,
@@ -332,13 +383,15 @@ async function startTurn(threadId, body) {
 app.post('/api/threads/:id/turns', auth, async (req, res) => {
   try {
     await codex.ensureReady();
-    const { text, images } = req.body || {};
-    if (!text && !(Array.isArray(images) && images.length)) return res.status(400).json({ error: 'text or images required' });
+    const { text, images, files } = req.body || {};
+    const attachments = [...(Array.isArray(images) ? images : []), ...(Array.isArray(files) ? files : [])];
+    if (!text && !attachments.length) return res.status(400).json({ error: 'text or attachments required' });
     const r = await startTurn(req.params.id, req.body);
     if (r && r.turn && r.turn.id) activeTurns.set(req.params.id, r.turn.id);
     res.json(r);
   } catch (err) {
     if (err.code === 'thread_locked') return res.status(409).json({ error: 'thread_locked', message: err.message });
+    if (err.code === 'upload_too_large') return res.status(413).json({ error: 'upload_too_large', message: err.message });
     res.status(500).json({ error: err.message });
   }
 });

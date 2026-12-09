@@ -1,13 +1,34 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
 import { api } from '../api';
 import { subscribe } from '../events';
 import Item from './Item.jsx';
+
+// 长会话一次拉几百个回合会返回十几 MB，手机端解析/渲染会直接卡死。
+// 首屏只取最近两条，向上翻时再按页补。
+const INITIAL_TURNS = 2;
+const OLDER_TURNS = 10;
 
 function mergeItems(a, b) {
   const map = new Map();
   for (const it of a || []) if (it && it.id) map.set(it.id, it);
   for (const it of b || []) if (it && it.id) map.set(it.id, { ...(map.get(it.id) || {}), ...it });
   return [...map.values()];
+}
+function mergeTurns(current, incoming) {
+  const map = new Map();
+  for (const t of current || []) if (t?.id) map.set(t.id, t);
+  for (const t of incoming || []) {
+    if (!t?.id) continue;
+    const prev = map.get(t.id);
+    map.set(t.id, prev ? { ...prev, ...t, items: mergeItems(prev.items, t.items) } : t);
+  }
+  // Turn ID 为 UUIDv7，按时间递增；startedAt 相同秒时用 ID 兜底。
+  return [...map.values()].sort((a, b) => {
+    const ta = a.startedAt ?? a.completedAt ?? 0;
+    const tb = b.startedAt ?? b.completedAt ?? 0;
+    if (ta !== tb) return ta - tb;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
 }
 function upsertTurn(turns, turn) {
   if (!turn || !turn.id) return turns;
@@ -57,6 +78,22 @@ function fmtClock(sec) {
   const mm = String(d.getMinutes()).padStart(2, '0');
   return `${hh}:${mm}`;
 }
+
+function fmtBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function fileExt(name) {
+  const m = String(name || '').match(/\.([a-zA-Z0-9]{1,8})$/);
+  return m ? m[1].toUpperCase() : 'FILE';
+}
+
+function isImageAttachment(file) {
+  return /^image\//.test(file?.type || '');
+}
 function TurnFooter({ turn }) {
   const st = turn?.status || 'inProgress';
   if (st === 'inProgress') {
@@ -80,39 +117,85 @@ export default function ThreadView({ id, models, onBack, onOpenThread }) {
   const [text, setText] = useState('');
   const [model, setModel] = useState(localStorage.getItem('cm_model') || '');
   const [error, setError] = useState('');
-  const [pending, setPending] = useState(null);   // { text, images, waited }  等待电脑端释放后自动重发（只发往原会话，不产生副本）
-  const [images, setImages] = useState([]);        // [{ dataUrl, name }]
+  const [pending, setPending] = useState(null);   // { text, files, waited }  等待电脑端释放后自动重发（只发往原会话，不产生副本）
+  const [attachments, setAttachments] = useState([]); // [{ dataUrl, name, type, size }]
   const [refreshing, setRefreshing] = useState(false);
   const [perm, setPerm] = useState('follow');       // follow=跟随客户端 / ask=询问批准 / auto=自动批准 / full=完全访问
   const [approval, setApproval] = useState(null);   // 待审批的服务端请求 {id, method, params}
+  const [olderCursor, setOlderCursor] = useState(null);
+  const [hasOlder, setHasOlder] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const retryTimer = useRef(null);
   const listRef = useRef(null);
   const fileRef = useRef(null);
+  const stickBottom = useRef(true);
+  const restoreScroll = useRef(null);
+  const idRef = useRef(id);
+  idRef.current = id;
 
   const clearRetry = () => { if (retryTimer.current) { clearInterval(retryTimer.current); retryTimer.current = null; } };
   useEffect(() => () => clearRetry(), []);
   useEffect(() => { localStorage.setItem('cm_model', model); }, [model]);
 
-  const refresh = useCallback(() => Promise.all([
-    api.thread(id).then((r) => setThread(r.thread)).catch(() => {}),
-    // 取“最新”的若干个回合（desc）再倒回正序显示：
-    // 默认接口是 asc+limit，长会话会被截断在最早的 N 个回合，看不到最新内容。
-    api.turns(id, '?limit=300&sortDirection=desc').then((r) => setTurns([...(r.data || [])].reverse())).catch(() => {}),
-  ]), [id]);
+  const refresh = useCallback(async (initial = false) => {
+    try {
+      const [threadRes, page] = await Promise.all([
+        api.thread(id).catch(() => null),
+        // 默认接口是 asc+limit，长会话会被截断在最早的 N 个回合；
+        // 这里取最新两条（desc）再倒回正序显示，首屏只传几十 KB 而不是十几 MB。
+        api.turns(id, `?limit=${INITIAL_TURNS}&sortDirection=desc&itemsView=full`),
+      ]);
+      if (idRef.current !== id) return;
+      if (threadRes?.thread) setThread(threadRes.thread);
+      const fresh = [...(page.data || [])].reverse();
+      if (initial) {
+        setTurns(fresh);
+        setOlderCursor(page.nextCursor || null);
+        setHasOlder(!!page.nextCursor);
+      } else {
+        // 只合并最新两条，保留用户已经向上翻出来的历史。
+        setTurns((prev) => mergeTurns(prev, fresh));
+      }
+    } catch (err) {
+      if (initial) setError(err.message || '会话加载失败');
+    }
+  }, [id]);
+
+  const loadOlder = useCallback(async () => {
+    if (!olderCursor || loadingOlder) return;
+    setLoadingOlder(true);
+    const el = listRef.current;
+    if (el) restoreScroll.current = el.scrollHeight - el.scrollTop;
+    try {
+      const page = await api.turns(id, `?limit=${OLDER_TURNS}&sortDirection=desc&itemsView=full&cursor=${encodeURIComponent(olderCursor)}`);
+      if (idRef.current !== id) return;
+      const older = [...(page.data || [])].reverse();
+      setTurns((prev) => mergeTurns(prev, older));
+      setOlderCursor(page.nextCursor || null);
+      setHasOlder(!!page.nextCursor);
+    } catch (err) {
+      restoreScroll.current = null;
+      setError(err.message || '更早的消息加载失败');
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [id, olderCursor, loadingOlder]);
 
   const doRefresh = useCallback(async () => {
     setRefreshing(true);
-    try { await refresh(); } finally { setTimeout(() => setRefreshing(false), 400); }
+    try { await refresh(false); } finally { setTimeout(() => setRefreshing(false), 400); }
   }, [refresh]);
 
   useEffect(() => {
     clearRetry(); setPending(null); setError('');
-    refresh();
+    setTurns([]); setOlderCursor(null); setHasOlder(false);
+    stickBottom.current = true; restoreScroll.current = null;
+    refresh(true);
   }, [id, refresh]);
 
   // 页面重新可见 / 获得焦点时重拉一次，避免手机锁屏或长时间挂起后内容过期。
   useEffect(() => {
-    const onVis = () => { if (document.visibilityState === 'visible') refresh(); };
+    const onVis = () => { if (document.visibilityState === 'visible') refresh(false); };
     document.addEventListener('visibilitychange', onVis);
     window.addEventListener('focus', onVis);
     return () => { document.removeEventListener('visibilitychange', onVis); window.removeEventListener('focus', onVis); };
@@ -146,7 +229,23 @@ export default function ThreadView({ id, models, onBack, onOpenThread }) {
     if (p.itemId && typeof p.delta === 'string') { setTurns((ts) => appendDelta(ts, turnId, p.itemId, p.delta)); return; }
   }, [id, refresh]);
   useEffect(() => subscribe(onNotif), [onNotif]);
-  useEffect(() => { const el = listRef.current; if (el) el.scrollTop = el.scrollHeight; }, [turns]);
+  useLayoutEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+    if (restoreScroll.current != null) {
+      // 向上补历史时保持当前阅读位置，不要把视图拽回底部。
+      el.scrollTop = el.scrollHeight - restoreScroll.current;
+      restoreScroll.current = null;
+      return;
+    }
+    if (stickBottom.current) el.scrollTop = el.scrollHeight;
+  }, [turns]);
+
+  function onStreamScroll() {
+    const el = listRef.current;
+    if (!el) return;
+    stickBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  }
 
   async function trySend(body) {
     return api.sendTurn(id, body);
@@ -181,28 +280,35 @@ export default function ThreadView({ id, models, onBack, onOpenThread }) {
   function readFile(file) {
     return new Promise((resolve) => {
       const r = new FileReader();
-      r.onload = () => resolve({ dataUrl: r.result, name: file.name || 'image' });
+      r.onload = () => resolve({ dataUrl: r.result, name: file.name || '附件', type: file.type || '', size: file.size || 0 });
       r.onerror = () => resolve(null);
       r.readAsDataURL(file);
     });
   }
   async function addFiles(fileList) {
-    const files = [...(fileList || [])].filter((f) => f && /^image\//.test(f.type));
+    const incoming = [...(fileList || [])].filter(Boolean);
+    const files = incoming.filter((f) => f.size <= 50 * 1024 * 1024);
+    if (files.length < incoming.length) setError('单个文件不能超过 50 MB。');
     if (!files.length) return;
     const list = (await Promise.all(files.map(readFile))).filter(Boolean);
-    setImages((arr) => [...arr, ...list]);
+    setAttachments((arr) => [...arr, ...list]);
   }
   function onPaste(e) {
     const files = e.clipboardData?.files;
     if (files && files.length) { e.preventDefault(); addFiles(files); }
   }
+  function onDrop(e) {
+    if (!e.dataTransfer?.files?.length) return;
+    e.preventDefault();
+    addFiles(e.dataTransfer.files);
+  }
 
   function startQueue(payload) {
-    setPending({ text: payload.text || '', images: payload.images || [], waited: 0 });
+    setPending({ text: payload.text || '', files: payload.files || [], waited: 0 });
     clearRetry();
     retryTimer.current = setInterval(async () => {
       try {
-        await trySend({ text: payload.text, model: model || undefined, images: payload.images || undefined });
+        await trySend({ text: payload.text, model: model || undefined, files: payload.files || undefined });
         clearRetry(); setPending(null); setError('');
       } catch (e) {
         if (e.status !== 409 && e.code !== 'thread_locked') { clearRetry(); setPending(null); setError(e.message); }
@@ -213,23 +319,23 @@ export default function ThreadView({ id, models, onBack, onOpenThread }) {
 
   async function send() {
     const t = text.trim();
-    const imgs = images;
-    if ((!t && !imgs.length) || running) return;
-    setText(''); setImages([]); setError(''); setPending(null);
+    const files = attachments;
+    if ((!t && !files.length) || running) return;
+    setText(''); setAttachments([]); setError(''); setPending(null);
     setRunning(true);
     try {
-      await trySend({ text: t, model: model || undefined, images: imgs.length ? imgs : undefined });
+      await trySend({ text: t, model: model || undefined, files: files.length ? files : undefined });
       setRunning(false);
     } catch (e) {
       setRunning(false);
-      if (e.status === 409 || e.code === 'thread_locked') startQueue({ text: t, images: imgs });
-      else { setText(t); setImages(imgs); setError(e.message); }
+      if (e.status === 409 || e.code === 'thread_locked') startQueue({ text: t, files });
+      else { setText(t); setAttachments(files); setError(e.message); }
     }
   }
 
   async function retryNow() {
     if (!pending) return;
-    try { await trySend({ text: pending.text, model: model || undefined, images: pending.images?.length ? pending.images : undefined }); clearRetry(); setPending(null); }
+    try { await trySend({ text: pending.text, model: model || undefined, files: pending.files?.length ? pending.files : undefined }); clearRetry(); setPending(null); }
     catch (e) { if (e.status !== 409 && e.code !== 'thread_locked') { clearRetry(); setPending(null); setError(e.message); } }
   }
   function cancelQueue() { clearRetry(); setPending(null); }
@@ -237,8 +343,8 @@ export default function ThreadView({ id, models, onBack, onOpenThread }) {
   // 兜底：在副本继续（每会话只复用一份副本，避免产生一堆副本）
   async function forkContinue() {
     const t = pending ? pending.text : text.trim();
-    const imgs = pending ? (pending.images || []) : images;
-    if (!t && !imgs.length) return;
+    const files = pending ? (pending.files || []) : attachments;
+    if (!t && !files.length) return;
     const key = 'cm_fork_' + id;
     setError('');
     try {
@@ -248,7 +354,7 @@ export default function ThreadView({ id, models, onBack, onOpenThread }) {
         fid = r.thread.id;
         localStorage.setItem(key, fid);
       }
-      await api.sendTurn(fid, { text: t, model: model || undefined, images: imgs.length ? imgs : undefined });
+      await api.sendTurn(fid, { text: t, model: model || undefined, files: files.length ? files : undefined });
       clearRetry(); setPending(null);
       if (onOpenThread) onOpenThread(fid);
     } catch (e) {
@@ -276,7 +382,12 @@ export default function ThreadView({ id, models, onBack, onOpenThread }) {
         <button className="icon" title="删除会话" onClick={removeThread}>🗑</button>
       </header>
 
-      <div className="stream" ref={listRef}>
+      <div className="stream" ref={listRef} onScroll={onStreamScroll}>
+        {hasOlder && (
+          <button className="loadmore" onClick={loadOlder} disabled={loadingOlder}>
+            {loadingOlder ? '加载中…' : '↑ 加载更早的消息'}
+          </button>
+        )}
         {turns.map((turn) => (
           <div key={turn.id} className={`turn ${turn.status === 'inProgress' ? 'running' : ''} ${turn.status === 'completed' ? 'finished' : ''}`}>
             {(turn.items || []).map((it) => <Item key={it.id} item={it} />)}
@@ -314,14 +425,22 @@ export default function ThreadView({ id, models, onBack, onOpenThread }) {
         </div>
       )}
 
-      <div className="composer">
-        {images.length > 0 && (
+      <div className="composer" onDragOver={(e) => { if (e.dataTransfer?.files?.length) e.preventDefault(); }} onDrop={onDrop}>
+        {attachments.length > 0 && (
           <div className="thumbs">
-            {images.map((im, i) => (
-              <div className="thumb" key={i}>
-                <img src={im.dataUrl} alt={im.name} />
-                <button className="thumbx" title="移除" onClick={() => setImages((a) => a.filter((_, j) => j !== i))}>×</button>
-              </div>
+            {attachments.map((file, i) => (
+              isImageAttachment(file) ? (
+                <div className="thumb" key={i} title={file.name}>
+                  <img src={file.dataUrl} alt={file.name} />
+                  <button className="thumbx" title="移除" onClick={() => setAttachments((a) => a.filter((_, j) => j !== i))}>×</button>
+                </div>
+              ) : (
+                <div className="filethumb" key={i} title={file.name}>
+                  <span className="filetag">{fileExt(file.name)}</span>
+                  <span className="filemeta"><b>{file.name}</b><small>{fmtBytes(file.size)}</small></span>
+                  <button className="thumbx" title="移除" onClick={() => setAttachments((a) => a.filter((_, j) => j !== i))}>×</button>
+                </div>
+              )
             ))}
           </div>
         )}
@@ -336,18 +455,18 @@ export default function ThreadView({ id, models, onBack, onOpenThread }) {
             <option value="auto">自动批准</option>
             <option value="full">完全访问</option>
           </select>
-          <button className="icon attach" title="添加图片" onClick={() => fileRef.current?.click()}>
+          <button className="icon attach" title="添加文件" onClick={() => fileRef.current?.click()}>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5" /><circle cx="9" cy="10" r="1.6" /><path d="M3.5 17.5l5-5 4 4 3.5-3.5 4.5 4.5" /></svg>
           </button>
-          <input ref={fileRef} type="file" accept="image/*" multiple hidden
+          <input ref={fileRef} type="file" multiple hidden
             onChange={(e) => { addFiles(e.target.files); e.target.value = ''; }} />
         </div>
         <div className="inputrow">
-          <textarea rows={1} placeholder="给 Codex 发消息…（可粘贴图片）" value={text}
+          <textarea rows={1} placeholder="给 Codex 发消息…（可粘贴或拖入文件）" value={text}
             onChange={(e) => setText(e.target.value)}
             onPaste={onPaste}
             onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }} />
-          {running ? <button className="stop" onClick={stop}>停止</button> : <button onClick={send} disabled={!text.trim() && !images.length}>发送</button>}
+          {running ? <button className="stop" onClick={stop}>停止</button> : <button onClick={send} disabled={!text.trim() && !attachments.length}>发送</button>}
         </div>
       </div>
     </div>

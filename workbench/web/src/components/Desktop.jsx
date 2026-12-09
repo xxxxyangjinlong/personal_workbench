@@ -3,6 +3,7 @@ import { api } from '../api';
 import { subscribe } from '../events';
 import ThreadView from './ThreadView.jsx';
 import External from './External.jsx';
+import LinkView from './LinkView.jsx';
 import ProjectDialog from './ProjectDialog';
 import TodayCard from './TodayCard';
 
@@ -86,7 +87,6 @@ function Overview({ threads, running, services, pinned, recent, modules, onPick 
 
       <TodayCard
         onOpenThread={(id) => onPick({ type: 'thread', id })}
-        onOpenRadar={() => open({ type: 'module', id: 'xhs', title: '小红书热门' })}
       />
 
       <div className="dsec-title">快捷入口</div>
@@ -144,6 +144,93 @@ function Overview({ threads, running, services, pinned, recent, modules, onPick 
   );
 }
 
+function BoardLane({ tone, label, count, empty, children }) {
+  return (
+    <section className={`boardlane ${tone}`}>
+      <div className="boardlane-head">
+        <i />
+        <span>{label}</span>
+        <b>{count}</b>
+      </div>
+      <div className="boardlane-body">
+        {count ? children : <div className="boardempty">{empty}</div>}
+      </div>
+    </section>
+  );
+}
+
+function RightBoard({ threads, running, modules, services, onPick }) {
+  const runningSet = new Set(running);
+  const pageModules = modules.filter((m) => m.enabled && m.pages?.length);
+  const runningThreads = threads.filter((t) => runningSet.has(t.id)).slice(0, 5);
+  const waitingThreads = threads.filter((t) => {
+    const flags = t.status?.type === 'active' ? (t.status.activeFlags || []) : [];
+    return flags.length > 0;
+  }).slice(0, 5);
+  const recentThreads = threads.filter((t) => !runningSet.has(t.id)).slice(0, 5);
+  const online = services.filter((s) => s.online).length;
+  const totalServices = services.length + modules.length;
+  const onlineTotal = online + modules.filter((m) => m.online !== false).length;
+  const health = totalServices ? Math.round((onlineTotal / totalServices) * 100) : 100;
+
+  const threadCard = (t, tone = '') => (
+    <button key={t.id} className={`boardcard ${tone}`} onClick={() => onPick({ type: 'thread', id: t.id })}>
+      <span className="bc-title">{t.name || (t.preview || '').slice(0, 40) || '(无标题)'}</span>
+      <span className="bc-meta">
+        <span>{(t.cwd || '').split('/').filter(Boolean).pop() || '会话'}</span>
+        <span>{relTime(t.updatedAt || t.recencyAt || t.createdAt)}</span>
+      </span>
+    </button>
+  );
+
+  return (
+    <aside className="deskboard">
+      <header className="boardhead">
+        <div>
+          <small>WORKBENCH</small>
+          <h2>看板</h2>
+        </div>
+        <span className="boardlive"><i /> 运行中 {runningThreads.length}</span>
+      </header>
+
+      <section className="boardoverview">
+        <div className="bo-title"><span>工作台概览</span><b>{threads.length + totalServices} 项</b></div>
+        <div className="bo-progress"><i style={{ width: `${health}%` }} /></div>
+        <div className="bo-row"><span><i className="bo-dot idle" />待处理 <b>{waitingThreads.length}</b></span><span><i className="bo-dot run" />进行中 <b>{runningThreads.length}</b></span></div>
+        <div className="bo-row"><span><i className="bo-dot ok" />服务在线 <b>{onlineTotal}/{totalServices}</b></span><span className="bo-pct">{health}%</span></div>
+      </section>
+
+      <div className="boardlanes">
+        <BoardLane tone="run" label="进行中" count={runningThreads.length} empty="暂无运行任务">
+          {runningThreads.map((t) => threadCard(t, 'running'))}
+        </BoardLane>
+        <BoardLane tone="wait" label="待确认" count={waitingThreads.length} empty="暂无待确认项">
+          {waitingThreads.map((t) => threadCard(t, 'waiting'))}
+        </BoardLane>
+        <BoardLane tone="done" label="最近" count={recentThreads.length} empty="暂无最近会话">
+          {recentThreads.map((t) => threadCard(t))}
+        </BoardLane>
+      </div>
+
+      <section className="boardtools">
+        <div className="bt-title">快捷入口</div>
+        <div className="bt-grid">
+          {pageModules.slice(0, 4).map((m) => (
+            <button key={m.id} className="boardtool" onClick={() => onPick({ type: 'module', id: m.id, title: m.name })}>
+              <span>{m.icon}</span><b>{m.name}</b>
+            </button>
+          ))}
+          {services.slice(0, 2).map((s) => (
+            <button key={s.id} className="boardtool" onClick={() => onPick({ type: 'external', service: s })}>
+              <span>{s.id === 'shell' ? '⌘' : '▦'}</span><b>{s.label}</b><i className={`stdot ${s.online ? 'on' : 'off'}`} />
+            </button>
+          ))}
+        </div>
+      </section>
+    </aside>
+  );
+}
+
 export default function Desktop({ models, onLogout }) {
   const [services, setServices] = useState([]);
   const [pinned, setPinned] = useState([]);
@@ -153,7 +240,7 @@ export default function Desktop({ models, onLogout }) {
   const [running, setRunning] = useState([]);
   const [q, setQ] = useState('');
   const [projEdit, setProjEdit] = useState(null); // null | {} 新建 | { project } 编辑
-  const [tabs, setTabs] = useState([]);      // [{ key, type, id?, service?, title }]
+  const [tabs, setTabs] = useState([]);      // [{ key, type, id?, service?, url?, title }]
   const [active, setActive] = useState(null); // 当前标签 key；null = 首页概览
 
   const refresh = useCallback(() => {
@@ -176,12 +263,15 @@ export default function Desktop({ models, onLogout }) {
   function titleFor(item) {
     if (item.type === 'external') return item.service?.label || '服务';
     if (item.type === 'module') return item.title || '模块';
-    if (item.type === 'xhs') return '小红书热门';
+    if (item.type === 'link') return item.title || '内部链接';
     const t = threads.find((x) => x.id === item.id);
     return t ? (t.name || (t.preview || '').slice(0, 24) || '会话') : '会话';
   }
   function open(item) {
-    const key = item.type === 'thread' ? `thread:${item.id}` : item.type === 'module' ? `module:${item.id}` : item.type === 'xhs' ? 'app:xhs' : `svc:${item.service.id}`;
+    const key = item.type === 'thread' ? `thread:${item.id}`
+      : item.type === 'module' ? `module:${item.id}`
+      : item.type === 'link' ? `link:${item.url}`
+      : `svc:${item.service.id}`;
     setTabs((prev) => (prev.some((t) => t.key === key) ? prev : [...prev, { key, ...item, title: titleFor(item) }]));
     setActive(key);
   }
@@ -194,6 +284,25 @@ export default function Desktop({ models, onLogout }) {
       setActive(nb ? nb.key : null);
     }
   }
+  // 模块页是 iframe：页面内的返回按钮关闭标签，链接条目则打开新的工作台标签。
+  useEffect(() => {
+    const onMessage = (event) => {
+      if (event.origin !== location.origin) return;
+      if (event.data?.type === 'workbench:open-link') {
+        let url;
+        try { url = new URL(String(event.data.url || '')); } catch { return; }
+        if (!['http:', 'https:'].includes(url.protocol)) return;
+        open({ type: 'link', url: url.href, title: String(event.data.title || url.hostname || '内部链接') });
+        return;
+      }
+      if (event.data?.type !== 'workbench:back') return;
+      const id = String(event.data.id || '');
+      const key = id ? `module:${id}` : active;
+      if (key) closeTab(key);
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [active, closeTab]);
   // 会话改名后同步标签标题
   useEffect(() => {
     setTabs((prev) => prev.map((t) => (t.type === 'thread' ? { ...t, title: titleFor(t) } : t)));
@@ -219,7 +328,7 @@ export default function Desktop({ models, onLogout }) {
       <aside className="deskside">
         <div className="dbrand" onClick={() => setActive(null)} title="回到概览">
           <span className="brandmark">W</span>
-          <span className="dbrand-copy"><b>Workbench</b><small>Personal OS</small></span>
+          <span className="dbrand-copy"><b>个人工作台</b><small>Personal OS</small></span>
         </div>
 
         <div className="dnav">
@@ -313,11 +422,14 @@ export default function Desktop({ models, onLogout }) {
                     onOpenThread={(id) => open({ type: 'thread', id })} />
                 : t.type === 'module'
                 ? <iframe src={`/m/${t.id}/page`} title={t.title} style={{ flex: 1, border: 0, width: '100%', background: 'var(--bg)' }} />
+                : t.type === 'link'
+                ? <LinkView url={t.url} title={t.title} embedded />
                 : <External service={t.service} onBack={() => closeTab(t.key)} />}
             </div>
           ))}
         </div>
       </main>
+      <RightBoard threads={threads} running={running} modules={modules} services={services} onPick={open} />
       {projEdit && (
         <ProjectDialog
           project={projEdit.project || null}

@@ -13,11 +13,12 @@ function relTime(sec) {
   return `${dt.getMonth() + 1}月${dt.getDate()}日`;
 }
 
-export default function Home({ onOpenCodex, onOpenThread, onOpenService, onLogout }) {
+export default function Home({ onOpenCodex, onOpenThread, onOpenService, onOpenModule, onLogout }) {
   const [services, setServices] = useState([]);
   const [modules, setModules] = useState([]);
   const [pinned, setPinned] = useState([]);
   const [threadsById, setThreadsById] = useState({});
+  const [recent, setRecent] = useState([]);
   const [count, setCount] = useState(0);
   const [running, setRunning] = useState([]);
 
@@ -36,6 +37,7 @@ export default function Home({ onOpenCodex, onOpenThread, onOpenService, onLogou
       .then((r) => {
         const list = r.data || [];
         setCount(list.length);
+        setRecent(list.slice(0, 5));
         const map = {};
         for (const t of list) map[t.id] = t;
         setThreadsById(map);
@@ -81,13 +83,39 @@ export default function Home({ onOpenCodex, onOpenThread, onOpenService, onLogou
           </button>
         )}
 
-        <TodayCard onOpenThread={onOpenThread} onOpenCodex={onOpenCodex} onOpenRadar={(url) => { if (url) location.href = url; else onOpenCodex(); }} />
+        <TodayCard onOpenThread={onOpenThread} onOpenCodex={onOpenCodex} />
+
+        {recent.length > 0 && (
+          <>
+            <div className="listhead">最近会话</div>
+            <ul className="functlist recentlist">
+              {recent.map((t) => {
+                const ts = t.updatedAt || t.recencyAt || t.createdAt;
+                const project = (t.cwd || '').split('/').filter(Boolean).pop() || '会话';
+                const isRun = running.includes(t.id);
+                return (
+                  <li key={t.id} onClick={() => onOpenThread(t.id)}>
+                    <span className="fico">💬</span>
+                    <div className="ftext">
+                      <div className="fname">
+                        <span className="recent-name">{t.name || (t.preview || '').slice(0, 32) || '(无标题)'}</span>
+                        {isRun && <span className="stdot run" />}
+                      </div>
+                      <div className="fsub">{project}{ts ? ` · ${relTime(ts)}` : ''}</div>
+                    </div>
+                    <span className="chev">›</span>
+                  </li>
+                );
+              })}
+            </ul>
+          </>
+        )}
 
         <div className="listhead">功能</div>
         <ul className="functlist">
           {modules.map((m) => (
             m.pages.map((p) => (
-              <li key={m.id + p.id} onClick={() => { location.href = p.url; }}>
+              <li key={m.id + p.id} onClick={() => onOpenModule(m, p)}>
                 <span className="fico">{m.icon}</span>
                 <div className="ftext">
                   <div className="fname">{p.title}{m.online === false && <span className="stdot off" style={{ marginLeft: 6 }} />}</div>
