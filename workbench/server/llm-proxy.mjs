@@ -132,6 +132,7 @@ function transformResponsesSse(customToolNamespaces) {
   let buffered = '';
   let lastSequence = -1;
   const customCalls = new Map();
+  const finalInputs = new Map(); // item.id -> 已解析的源码（completed 事件通常不带 arguments，必须靠这份缓存）
   const decoder = new StringDecoder('utf8');
 
   function nextSequence(event) {
@@ -184,6 +185,7 @@ function transformResponsesSse(customToolNamespaces) {
       if (call) {
         call.arguments = event.arguments || call.arguments;
         const input = parseExecInput(call.arguments);
+        if (input) finalInputs.set(event.item_id, input);
         return [
           nextSequence({
             type: 'response.custom_tool_call_input.delta',
@@ -206,8 +208,11 @@ function transformResponsesSse(customToolNamespaces) {
       const item = event.item;
       if (isCustomCall(item)) {
         const call = customCalls.get(item.id);
-        const input = parseExecInput(item.arguments || call?.arguments);
-        event.item = toCustomToolCall(item, input);
+        const input = parseExecInput(item.arguments || call?.arguments) || finalInputs.get(item.id) || '';
+        if (input) {
+          finalInputs.set(item.id, input);
+          event.item = toCustomToolCall(item, input);
+        }
         customCalls.delete(item.id);
       }
       return [nextSequence(event)];
@@ -216,7 +221,10 @@ function transformResponsesSse(customToolNamespaces) {
     if (type === 'response.completed' && Array.isArray(event.response?.output)) {
       event.response.output = event.response.output.map((item) => {
         if (!isCustomCall(item)) return item;
-        return toCustomToolCall(item, parseExecInput(item.arguments));
+        // completed 的 item 通常不带 arguments；用 done 阶段缓存的源码，拿不到就不转换（宁可 unsupported 也不要空 input 触发 fatal）
+        const input = finalInputs.get(item.id) || parseExecInput(item.arguments) || '';
+        if (!input) return item;
+        return toCustomToolCall(item, input);
       });
       return [nextSequence(event)];
     }
