@@ -1,10 +1,11 @@
 // 本地 LLM 清洗代理：app-server → 127.0.0.1:8199 → 公司网关
-// 作用：codex 0.164-alpha 发给 /v1/responses 的请求里带公司网关不认识的字段
-// （reasoning.summary、client_metadata…，网关 Go 严格解析未知字段直接 400），
-// 这里在转发前剥掉；若仍报 unknown field "X"，自动删掉该字段重试（最多 3 次）。
+// 作用：剥掉公司网关不认识的请求字段；把新版 Codex 的 additional_tools/exec
+// 转成普通 function 工具，再把上游 function_call 转回 custom_tool_call。
+// 若网关仍报 unknown field "X"，自动删掉该字段重试（最多 3 次）。
 import http from 'node:http';
 import https from 'node:https';
-import { Readable } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
+import { StringDecoder } from 'node:string_decoder';
 import dnsPromises from 'node:dns/promises';
 
 const PORT = Number(process.env.LLM_PROXY_PORT || 8199);
@@ -44,6 +45,198 @@ function rewriteModel(body) {
     console.log(`model alias: ${body.model} -> ${to}`);
     body.model = to;
   }
+}
+
+function exposeAdditionalTools(body) {
+  // 新版 Codex 把全部工具装在 input 的 additional_tools 里（按 namespace 分组：functions/clock/collaboration/mcp__*），
+  // 顶层 body.tools 为空。公司网关不认 additional_tools —— 这里把所有工具提升为顶层 function：
+  // - type=function：原样展开（各 namespace 原名不冲突，直接用原名，保证后续轮次历史里的名字一致）
+  // - type=custom（如 shell 的 exec，freeform 参数）：包装成 {input:string} 的 function，回程再转回 custom_tool_call
+  // 多个 additional_tools 项（多轮历史）同名工具只提升一次，防下游 duplicate function name。
+  const customToolNamespaces = new Map(); // custom 工具原名 -> namespace 名（回程转 custom_tool_call 用）
+  if (!body || !Array.isArray(body.input)) return customToolNamespaces;
+  const promoted = new Map(); // 原名 -> 顶层 function 定义
+
+  for (const item of body.input) {
+    if (!item || item.type !== 'additional_tools' || !Array.isArray(item.tools)) continue;
+    for (const namespace of item.tools) {
+      if (!namespace || namespace.type !== 'namespace' || !Array.isArray(namespace.tools)) continue;
+      for (const tool of namespace.tools) {
+        if (!tool || !tool.name) continue;
+        if (tool.type === 'custom') {
+          customToolNamespaces.set(tool.name, namespace.name);
+          promoted.set(tool.name, {
+            type: 'function',
+            name: tool.name,
+            strict: false,
+            description: tool.description,
+            parameters: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                input: {
+                  type: 'string',
+                  description: 'Raw freeform input. Do not wrap it in JSON or markdown fences.',
+                },
+              },
+              required: ['input'],
+            },
+          });
+        } else if (tool.type === 'function') {
+          promoted.set(tool.name, {
+            type: 'function',
+            name: tool.name,
+            strict: tool.strict ?? false,
+            description: tool.description,
+            parameters: tool.parameters || { type: 'object', properties: {} },
+          });
+        }
+      }
+    }
+  }
+
+  if (!promoted.size) return customToolNamespaces;
+  const existing = Array.isArray(body.tools) ? body.tools.filter((tool) => tool?.name && !promoted.has(tool.name)) : [];
+  body.tools = [...existing, ...promoted.values()];
+  body.input = body.input.filter((item) => !item || item.type !== 'additional_tools');
+  console.log(`[expose] 提升 ${promoted.size} 个工具: ${[...promoted.keys()].join(',')} ｜ custom: ${[...customToolNamespaces.keys()].join(',')}`);
+  return customToolNamespaces;
+}
+
+function parseExecInput(argumentsText) {
+  if (typeof argumentsText !== 'string') return '';
+  try {
+    const parsed = JSON.parse(argumentsText);
+    return typeof parsed?.input === 'string' ? parsed.input : argumentsText;
+  } catch {
+    return argumentsText;
+  }
+}
+
+function transformResponsesSse(customToolNamespaces) {
+  let buffered = '';
+  let lastSequence = -1;
+  const customCalls = new Map();
+  const decoder = new StringDecoder('utf8');
+
+  function nextSequence(event) {
+    const sequence = Number(event.sequence_number);
+    lastSequence = Number.isFinite(sequence) && sequence > lastSequence ? sequence : lastSequence + 1;
+    event.sequence_number = lastSequence;
+    return event;
+  }
+
+  function toCustomToolCall(item, input) {
+    const namespace = customToolNamespaces.get(item.name);
+    return {
+      ...item,
+      type: 'custom_tool_call',
+      namespace,
+      input,
+      arguments: undefined,
+    };
+  }
+
+  function transformEvent(event) {
+    const type = event?.type;
+    if (!type) return [event];
+
+    if (type === 'response.output_item.added') {
+      const item = event.item;
+      if (item?.type === 'function_call' && customToolNamespaces.has(item.name)) {
+        const customItem = toCustomToolCall({ ...item, input: '', status: item.status || 'in_progress' }, '');
+        customCalls.set(item.id, { name: item.name, arguments: '' });
+        event.item = customItem;
+      }
+      return [nextSequence(event)];
+    }
+
+    if (type === 'response.function_call_arguments.delta') {
+      const call = customCalls.get(event.item_id);
+      if (call) {
+        call.arguments += event.delta || '';
+        return [];
+      }
+      return [nextSequence(event)];
+    }
+
+    if (type === 'response.function_call_arguments.done') {
+      const call = customCalls.get(event.item_id);
+      if (call) {
+        call.arguments = event.arguments || call.arguments;
+        const input = parseExecInput(call.arguments);
+        return [
+          nextSequence({
+            type: 'response.custom_tool_call_input.delta',
+            item_id: event.item_id,
+            output_index: event.output_index,
+            delta: input,
+          }),
+          nextSequence({
+            type: 'response.custom_tool_call_input.done',
+            item_id: event.item_id,
+            output_index: event.output_index,
+            input,
+          }),
+        ];
+      }
+      return [nextSequence(event)];
+    }
+
+    if (type === 'response.output_item.done') {
+      const item = event.item;
+      if (item?.type === 'function_call' && customToolNamespaces.has(item.name)) {
+        const call = customCalls.get(item.id);
+        const input = parseExecInput(item.arguments || call?.arguments);
+        event.item = toCustomToolCall(item, input);
+        customCalls.delete(item.id);
+      }
+      return [nextSequence(event)];
+    }
+
+    if (type === 'response.completed' && Array.isArray(event.response?.output)) {
+      event.response.output = event.response.output.map((item) => {
+        if (item?.type !== 'function_call' || !customToolNamespaces.has(item.name)) return item;
+        return toCustomToolCall(item, parseExecInput(item.arguments));
+      });
+      return [nextSequence(event)];
+    }
+
+    return [nextSequence(event)];
+  }
+
+  function transformBlock(block) {
+    const dataLine = block.split('\n').find((line) => line.startsWith('data: '));
+    if (!dataLine) return block;
+    let event;
+    try {
+      event = JSON.parse(dataLine.slice(6));
+    } catch {
+      return block;
+    }
+    return transformEvent(event)
+      .map((nextEvent) => `event: ${nextEvent.type}\ndata: ${JSON.stringify(nextEvent)}\n\n`)
+      .join('');
+  }
+
+  return new Transform({
+    transform(chunk, encoding, callback) {
+      buffered += decoder.write(chunk);
+      let boundary;
+      while ((boundary = buffered.indexOf('\n\n')) !== -1) {
+        const block = buffered.slice(0, boundary);
+        buffered = buffered.slice(boundary + 2);
+        const transformed = transformBlock(block);
+        if (transformed) this.push(transformed);
+      }
+      callback();
+    },
+    flush(callback) {
+      buffered += decoder.end();
+      if (buffered.trim()) this.push(transformBlock(buffered));
+      callback();
+    },
+  });
 }
 
 // 默认剥掉的字段：对中转网关无意义且容易踩严格解析
@@ -163,12 +356,20 @@ const server = http.createServer(async (req, res) => {
     const raw = Buffer.concat(chunks);
 
     let parsed = null;
+    let customToolNamespaces = new Map();
     const isJson = (req.headers['content-type'] || '').includes('json');
     if (raw.length && isJson) {
-      try { parsed = JSON.parse(raw.toString('utf8')); defaultStrip(parsed); rewriteModel(parsed); rewriteEffort(parsed); } catch { parsed = null; }
+      try {
+        parsed = JSON.parse(raw.toString('utf8'));
+        defaultStrip(parsed);
+        rewriteModel(parsed);
+        rewriteEffort(parsed);
+        customToolNamespaces = exposeAdditionalTools(parsed);
+      } catch { parsed = null; }
     }
 
     let bodyBuf = parsed !== null ? Buffer.from(JSON.stringify(parsed)) : (raw.length ? raw : null);
+
 
     let upstream;
     for (let attempt = 0; ; attempt++) {
@@ -194,8 +395,13 @@ const server = http.createServer(async (req, res) => {
       if (!['content-encoding', 'content-length', 'transfer-encoding', 'connection'].includes(k)) outHeaders[k] = v;
     });
     res.writeHead(upstream.status, outHeaders);
-    if (upstream.body) Readable.fromWeb(upstream.body).pipe(res);
-    else res.end();
+    if (upstream.body) {
+      const source = Readable.fromWeb(upstream.body);
+      const responseStream = customToolNamespaces.size ? source.pipe(transformResponsesSse(customToolNamespaces)) : source;
+      responseStream.pipe(res);
+    } else {
+      res.end();
+    }
     console.log(`${req.method} ${req.url} ${upstream.status} ${Date.now() - started}ms`);
   } catch (err) {
     console.error(`${req.method} ${req.url} proxy error:`, err.message);
