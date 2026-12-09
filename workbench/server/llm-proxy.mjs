@@ -109,22 +109,37 @@ function exposeAdditionalTools(body) {
 // exec 是 code-mode 工具：模型产出自由源码。我们包装成 {input:string} 后，模型有时仍按语义用 code/source 作键，
 // 一律兼容；非 JSON 包裹的原文直接透传（仍兼容旧行为）。
 const SOURCE_KEYS = ['input', 'code', 'source', 'script', 'command'];
+// 模型偶尔把源码当成字符串字面量再转义一层：解析后得到字面的 \n / \" （反斜杠+字母），而非真换行/引号。
+// 特征：整段没有真换行符，却出现 2 个以上反斜杠转义序列 → 反转义一层。
+function maybeUnescape(src) {
+  if (typeof src !== 'string' || !src) return src;
+  if (src.includes('\n')) return src; // 已有真换行，视为正常源码
+  const hits = src.match(/\\[nrt"']/g);
+  if (!hits || hits.length < 2) return src;
+  return src
+    .replace(/\\n/g, '\n')
+    .replace(/\\t/g, '\t')
+    .replace(/\\r/g, '\r')
+    .replace(/\\"/g, '"')
+    .replace(/\\'/g, "'");
+}
+
 function parseExecInput(argumentsText) {
   if (typeof argumentsText !== 'string') return '';
   const trimmed = argumentsText.trim();
-  if (!trimmed.startsWith('{')) return argumentsText; // 已是原始源码，不是参数包
+  if (!trimmed.startsWith('{')) return maybeUnescape(argumentsText); // 已是原始源码，不是参数包
   try {
     const parsed = JSON.parse(trimmed);
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       for (const key of SOURCE_KEYS) {
-        if (typeof parsed[key] === 'string') return parsed[key];
+        if (typeof parsed[key] === 'string') return maybeUnescape(parsed[key]);
       }
       const keys = Object.keys(parsed);
-      if (keys.length === 1 && typeof parsed[keys[0]] === 'string') return parsed[keys[0]];
+      if (keys.length === 1 && typeof parsed[keys[0]] === 'string') return maybeUnescape(parsed[keys[0]]);
     }
     return argumentsText;
   } catch {
-    return argumentsText;
+    return maybeUnescape(argumentsText);
   }
 }
 
