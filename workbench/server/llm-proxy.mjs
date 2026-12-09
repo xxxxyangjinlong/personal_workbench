@@ -417,6 +417,17 @@ const server = http.createServer(async (req, res) => {
     if (upstream.body) {
       const source = Readable.fromWeb(upstream.body);
       const responseStream = customToolNamespaces.size ? source.pipe(transformResponsesSse(customToolNamespaces)) : source;
+      // 上游中断/客户端断开都会 emit 'error'；未监听会以 uncaughtException 打死整个代理进程（表现为 Codex 侧 aborted）
+      const destroyAll = (where) => (err) => {
+        console.error(`stream error (${where}):`, err?.message || err);
+        try { source.destroy(); } catch {}
+        try { responseStream.destroy(); } catch {}
+        try { if (!res.writableEnded) res.destroy(); } catch {}
+      };
+      source.on('error', destroyAll('upstream'));
+      if (responseStream !== source) responseStream.on('error', destroyAll('transform'));
+      res.on('error', destroyAll('client'));
+      res.on('close', () => { if (!res.writableEnded) { try { source.destroy(); } catch {} } });
       responseStream.pipe(res);
     } else {
       res.end();
@@ -434,3 +445,16 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`llm-proxy listening on http://127.0.0.1:${PORT} -> ${UPSTREAM}`);
 });
+
+// 最后防线：单个请求的流异常不得打死整个代理（否则所有会话同时 aborted）。
+// 频率保护：60 秒内超过 5 次说明处于异常循环，交给 launchd 重启。
+let fatalTimes = [];
+function guardFatal(kind, err) {
+  const now = Date.now();
+  fatalTimes = fatalTimes.filter((t) => now - t < 60000);
+  fatalTimes.push(now);
+  console.error(`${kind}:`, err?.stack || err?.message || err);
+  if (fatalTimes.length > 5) { console.error('too many fatal errors in 60s, exiting for launchd restart'); process.exit(1); }
+}
+process.on('uncaughtException', (err) => guardFatal('uncaughtException', err));
+process.on('unhandledRejection', (err) => guardFatal('unhandledRejection', err));
