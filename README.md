@@ -10,7 +10,7 @@
 | --- | --- | --- | --- |
 | 网关 + 前端 | `workbench/` | **8080** | Node(Express) 网关 + React(Vite)，对外只暴露这一个端口 |
 | Codex app-server | 常驻进程（launchd 托管） | 8123 | `codex app-server --listen ws://127.0.0.1:8123`，**长活**；网关用 WS 连它，网关重启不影响正在跑的任务 |
-| LLM 清洗代理 | `workbench/server/llm-proxy.mjs` | 8199 | app-server → 127.0.0.1:8199 → 公司网关；剥掉公司网关不认识的请求字段（`reasoning.summary`、`client_metadata`），见「常见问题」 |
+| LLM 清洗代理 | `workbench/server/llm-proxy.mjs` | 8199 | app-server → 127.0.0.1:8199 → 公司网关；清洗未知字段，并兼容新版 Codex 的 `additional_tools` / 自定义 `exec` 工具，见「常见问题」 |
 | 数据查询 | `services/db-query/` | 8777 | Python，跨项目数据库自然语言查询 |
 | 发布 / 服务器终端 | `services/deploy-tools/` | 8778 | Python，一句话发布 + Web 终端 |
 
@@ -118,20 +118,8 @@ done
 - **项目发布**：独立入口，配合 `services/deploy-tools` 完成「构建→上传→重启→健康检查」。
 - **数据查询**：内嵌 8777 页面，自然语言转 SQL。
 - **服务器终端**：内嵌 8778 的 Web 终端（tmux 承载，断线不丢会话）。
-- **小红书热门**：每天自动抓 22 个品类的「最多点赞」笔记，按**热度 / 收藏率 / 转发率**排榜；
-  并按榜单第 1 名自动发帖：时段 **10:00 / 19:30**（`XHS_AUTOPOST_SLOTS` 可改）。
-  - 内容类型在「提问帖 / 代码日常（/ 热点人物观点）」之间**按天轮转**（默认 `question,devlog`），避免老把同一类型固定在同一时段
-    （`XHS_AUTOPOST_ROTATION` 可改；也可用 `XHS_AUTOPOST_PLAN` 显式指定「时段=类型」覆盖）。
-  - 发布内容会**按时段匹配**：上午不发「下班/熬夜」类，晚上不发「刚上班」类。
-  - 提问帖主题取榜第 1 名，且**同品类隔天不重复**（避让最近 `XHS_ROTATE_DAYS` 天，默认 2）。
-  - 配图统一用**本地文字卡**（`workbench/tools/textcard.mjs`），不靠 AI 生图、不用假照片。
-  - **代码日常**：每天从本机各 git 仓库的近期提交里取材（`DEVLOG_ROOTS`，默认扫 `~/workProjects ~/IdeaProjects` 等），
-    写成「我最近写了点啥」的日常帖，并**强制匿名化**（不出现公司/项目/内部信息）。
-  - 另可发**热点人物观点**（手动/偶尔）：在 `~/workProjects/xhs-hotspot/figure-topics.txt` 按
-    `名字 :: 观点 :: 图片URL(可空)` 逐行添加；有真实照片就用照片，没有就文字卡。界面「试发」按钮均可先发「仅自己可见」验收。
-  - 页面顶部有**自定义发帖框**：手填主题 + 可选上传图片（≤9 张，前端自动压到 1600px），
-    顺手发一条自己的内容；没上传图片就自动用文字卡。提示词与其余帖子同一套规则（反 AI 味、大白话、不引导）。
-  - 数据按天归档在 `workbench/data/xhs-radar/`（配合本机 `~/workProjects/xiaohongshu-mcp` 的小红书 MCP）。
+- **人物线日更**：每天 `07:20` 自动写一篇 1000 字以内的中国历史人物故事，并生成 6 张
+  `1080 × 1440` 图片。工具只在本机生成稿件，不登录、不搜索、不连接小红书；完成后由人工复制发布。
 
 ## 隐私与安全
 
@@ -141,10 +129,13 @@ done
 
 ## 常见问题
 
-- **web 端新建会话报 `json: unknown field "summary"`（400）**：ChatGPT.app 打包的 codex（0.164-alpha）走 Responses API 时会带
+- **web 端新建会话报 `json: unknown field "summary"`（400）**：ChatGPT.app 打包的 codex 走 Responses API 时会带
   `reasoning.summary`、`client_metadata` 等字段，公司网关（Go 严格解析）遇到未知字段直接 400；桌面 App 走的是另一套后端所以没事。
   解法即 **8199 清洗代理**：cc-switch 里「公司Ark」供应商的 `base_url` 指向 `http://127.0.0.1:8199/v1`，代理剥掉这些字段再转发
   （若网关日后又报未知字段，代理会自动删除该字段重试）。日志在 `workbench/logs/llm-proxy.out.log`。
+- **模型把工具调用输出成 `<｜｜DSML｜｜ calls>` 正文**：新版 Codex 会把 `exec` 等工具放在 `additional_tools` 里，
+  公司 Responses 网关会忽略该结构，模型于是退回文本形式的工具调用。8199 代理会把自定义 `exec` 暴露成普通函数工具，
+  再把上游的 `function_call` 转成 Codex 期望的 `custom_tool_call`，无需改模型或重建会话。
 - **cc-switch 切换后旧会话 503（`No available channel for model …`）**：旧会话的模型名随会话文件走（如 `deepseek-v4.1-flash`），
   网关地址却用当前配置；新网关没开该模型通道就会 503。已由 8199 代理的**模型别名改写**解决：
   `LLM_MODEL_ALIASES`（plist 里配置）把旧模型名转发前改写成新模型，web 端与桌面端共用一份 config.toml，因此一并生效。

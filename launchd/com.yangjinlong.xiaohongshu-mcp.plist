@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>COOKIES_PATH</key>
+		<string>/Users/yangjinlong/workProjects/xiaohongshu-mcp/data/cookies.json</string>
+		<key>HOME</key>
+		<string>/Users/yangjinlong/workProjects/xiaohongshu-mcp/data/home</string>
+		<key>PATH</key>
+		<string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<key>TZ</key>
+		<string>Asia/Shanghai</string>
+		<key>XDG_CACHE_HOME</key>
+		<string>/Users/yangjinlong/workProjects/xiaohongshu-mcp/data/cache</string>
+		<key>XDG_CONFIG_HOME</key>
+		<string>/Users/yangjinlong/workProjects/xiaohongshu-mcp/data/config</string>
+	</dict>
+	<key>KeepAlive</key>
+	<true/>
+	<key>Label</key>
+	<string>com.yangjinlong.xiaohongshu-mcp</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Users/yangjinlong/workProjects/xiaohongshu-mcp/bin/xiaohongshu-mcp</string>
+		<string>-headless=true</string>
+		<string>-port</string>
+		<string>:18060</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>/Users/yangjinlong/workProjects/xiaohongshu-mcp/data/service.err.log</string>
+	<key>StandardOutPath</key>
+	<string>/Users/yangjinlong/workProjects/xiaohongshu-mcp/data/service.out.log</string>
+	<key>ThrottleInterval</key>
+	<integer>5</integer>
+	<key>WorkingDirectory</key>
+	<string>/Users/yangjinlong/workProjects/xiaohongshu-mcp</string>
+</dict>
+</plist>

@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>APP_SERVER_WS</key>
+		<string>ws://127.0.0.1:8123</string>
+		<key>FIGURE_DATA_DIR</key>
+		<string>/Users/yangjinlong/workProjects/personal-workbench/workbench/data/modules/figure-line</string>
+		<key>FIGURE_WORK_ROOT</key>
+		<string>/Users/yangjinlong/workProjects</string>
+		<key>HOME</key>
+		<string>/Users/yangjinlong</string>
+		<key>PATH</key>
+		<string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+	<key>KeepAlive</key>
+	<true/>
+	<key>Label</key>
+	<string>com.yangjinlong.figure-line</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/bin/node</string>
+		<string>--watch</string>
+		<string>/Users/yangjinlong/workProjects/personal-workbench/workbench/modules/figure-line/server.mjs</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>/Users/yangjinlong/workProjects/personal-workbench/workbench/data/modules/figure-line/service.err.log</string>
+	<key>StandardOutPath</key>
+	<string>/Users/yangjinlong/workProjects/personal-workbench/workbench/data/modules/figure-line/service.out.log</string>
+	<key>ThrottleInterval</key>
+	<integer>5</integer>
+	<key>WorkingDirectory</key>
+	<string>/Users/yangjinlong/workProjects/personal-workbench/workbench/modules/figure-line</string>
+</dict>
+</plist>
