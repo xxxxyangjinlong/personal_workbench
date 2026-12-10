@@ -2,24 +2,18 @@ const listeners = new Set();
 let es = null;
 let currentToken = null;
 // 诊断计数：手机上排查「没推送」时，Console 里看 window.__sse 即知真实状态。
+// state: idle=未连 / open=已连 / error=连接失败 / paused=页面在后台主动断开
 export const sseDebug = { state: 'idle', connects: 0, events: 0, lastAt: 0, errors: 0 };
 if (typeof window !== 'undefined') window.__sse = sseDebug;
 
-export function connect(token) {
-  if (es && currentToken === token) return;
-  disconnect();
-  currentToken = token;
+function openStream(token) {
   es = new EventSource(`/api/events?token=${encodeURIComponent(token)}`);
   es.addEventListener('open', () => {
     sseDebug.state = 'open'; sseDebug.connects += 1; sseDebug.lastAt = Date.now();
-  });
-  es.addEventListener('error', () => { sseDebug.state = 'error'; sseDebug.errors += 1; });
-  // 每次(重)连上都通知订阅者重新拉取数据：
-  // 网关重启会断开 SSE，浏览器自动重连后断线期间的通知补不回来，
-  // 这里靠一次“已连接”事件让页面自愈，避免内容停在断线前的旧状态。
-  es.addEventListener('open', () => {
+    // 每次(重)连上都通知订阅者重新拉取数据：网关重启会断开 SSE，断线期间的通知补不回来。
     for (const l of listeners) l({ method: '__connected', params: {} });
   });
+  es.addEventListener('error', () => { sseDebug.state = 'error'; sseDebug.errors += 1; });
   es.addEventListener('notification', (e) => {
     let msg; try { msg = JSON.parse(e.data); } catch { return; }
     sseDebug.state = 'open'; sseDebug.events += 1; sseDebug.lastAt = Date.now();
@@ -30,5 +24,42 @@ export function connect(token) {
     for (const l of listeners) l({ ...msg, __serverRequest: true });
   });
 }
-export function disconnect() { if (es) { es.close(); es = null; } currentToken = null; }
+
+export function connect(token) {
+  if (es && currentToken === token) return;
+  disconnect();
+  currentToken = token;
+  // 浏览器对同一域名只给 6 条 HTTP/1.1 连接；每个标签页都挂一条 SSE 的话，
+  // 开几个页面就把额度吃光，后面的页面永远连不上推送（表现为"只能刷新"）。
+  // 所以只有前台页面保持推送，切到后台就断开，回来再重连。
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    sseDebug.state = 'paused';
+    return;
+  }
+  openStream(token);
+}
+export function disconnect() {
+  if (es) { es.close(); es = null; }
+  currentToken = null;
+  sseDebug.state = 'idle';
+}
 export function subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); }
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      if (currentToken && !es) {
+        openStream(currentToken);
+      } else if (es && es.readyState === EventSource.CLOSED) {
+        openStream(currentToken);
+      }
+    } else if (es) {
+      es.close();
+      es = null;
+      sseDebug.state = 'paused';
+    }
+  });
+  window.addEventListener('online', () => {
+    if (currentToken && !es) openStream(currentToken);
+  });
+}

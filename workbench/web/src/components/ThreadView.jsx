@@ -120,6 +120,13 @@ export default function ThreadView({ id, models, onBack, onOpenThread }) {
   const [pending, setPending] = useState(null);   // { text, files, waited }  等待电脑端释放后自动重发（只发往原会话，不产生副本）
   const [attachments, setAttachments] = useState([]); // [{ dataUrl, name, type, size }]
   const [refreshing, setRefreshing] = useState(false);
+  const [sseLive, setSseLive] = useState(sseDebug.state === 'open');
+
+  // 推送状态变化时刷新一下指示器（每 2 秒对齐一次，成本极低）
+  useEffect(() => {
+    const t = setInterval(() => setSseLive(sseDebug.state === 'open'), 2000);
+    return () => clearInterval(t);
+  }, []);
   const [perm, setPerm] = useState('follow');       // follow=跟随客户端 / ask=询问批准 / auto=自动批准 / full=完全访问
   const [approval, setApproval] = useState(null);   // 待审批的服务端请求 {id, method, params}
   const [olderCursor, setOlderCursor] = useState(null);
@@ -408,7 +415,9 @@ export default function ThreadView({ id, models, onBack, onOpenThread }) {
         <button className="icon" onClick={onBack}>←</button>
         <span className="title small">{thread?.name || (thread?.preview || '').slice(0, 24) || '任务'}</span>
         <div className="spacer" />
-        <span className={`dot ${running ? 'live' : ''}`}>{running ? '运行中' : '空闲'}</span>
+        <span className={`dot ${running ? 'live' : ''}`} title={sseLive ? '实时推送已连接' : '推送未连接，正在轮询刷新'}>
+          {running ? '运行中' : '空闲'}{sseLive ? '' : ' · 轮询'}
+        </span>
         <button className="icon" title="刷新" onClick={doRefresh} disabled={refreshing}>{refreshing ? '⟳' : '↻'}</button>
         <button className="icon" title="删除会话" onClick={removeThread}>🗑</button>
       </header>

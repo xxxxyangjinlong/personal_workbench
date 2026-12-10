@@ -104,17 +104,40 @@ app.post('/api/login', (req, res) => {
 });
 
 app.get('/api/health', auth, (_req, res) => {
-  res.json({ ok: true, codexReady: codex.ready, codexBin: CODEX_BIN, cwd: DEFAULT_CWD, terminal: TERMINAL_ENABLED, termBase: TTYD_BASE });
+  res.json({
+    ok: true, codexReady: codex.ready, codexBin: CODEX_BIN, cwd: DEFAULT_CWD,
+    terminal: TERMINAL_ENABLED, termBase: TTYD_BASE,
+    sse: { ...sseStats, clients: sseClients.size },
+  });
 });
 
 // ---------- SSE ----------
+// 观测：手机端报「没推送」时，看这里能不能看到它的连接/断开/存活时长。
+const sseStats = { connects: 0, closes: 0, lastConnectAt: 0, lastCloseAt: 0, lastUa: '', lastIp: '', lastDurationMs: 0 };
 app.get('/api/events', auth, (req, res) => {
   res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+  res.setHeader('X-Accel-Buffering', 'no'); // 反向代理（如有）不要缓冲
   res.flushHeaders?.();
+  res.write('retry: 3000\n\n');
   res.write(`event: hello\ndata: ${JSON.stringify({ ok: true })}\n\n`);
   sseClients.add(res);
-  const keep = setInterval(() => { try { res.write(': ping\n\n'); } catch {} }, 25000);
-  req.on('close', () => { clearInterval(keep); sseClients.delete(res); });
+  const startedAt = Date.now();
+  const ua = String(req.headers['user-agent'] || '').slice(0, 60);
+  const ip = req.socket?.remoteAddress || '';
+  sseStats.connects += 1;
+  sseStats.lastConnectAt = startedAt;
+  sseStats.lastUa = ua;
+  sseStats.lastIp = ip;
+  console.log(`[sse] +1 clients=${sseClients.size} ip=${ip} ua=${ua}`);
+  const keep = setInterval(() => { try { res.write(': ping\n\n'); } catch {} }, 20000);
+  req.on('close', () => {
+    clearInterval(keep);
+    sseClients.delete(res);
+    sseStats.closes += 1;
+    sseStats.lastCloseAt = Date.now();
+    sseStats.lastDurationMs = Date.now() - startedAt;
+    console.log(`[sse] -1 clients=${sseClients.size} 存活${Math.round((Date.now() - startedAt) / 1000)}s ip=${ip}`);
+  });
 });
 
 // ---------- models ----------
