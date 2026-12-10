@@ -36,11 +36,20 @@ export class CodexClient extends EventEmitter {
   // 它的进程独立于本网关：网关重启 / 热重载不会杀掉它，正在执行的回合得以继续。
   _startWs() {
     return new Promise((resolve, reject) => {
+      // 关键：旧连接必须先拆干净。否则旧 socket 晚到的 close 会把 this.ws 置空、
+      // 并把「新连接上正在等结果的请求」一起 reject —— 表现为发送瞬间报 app-server connection closed。
+      const prev = this.ws;
+      if (prev) {
+        this.ws = null;
+        try { prev.removeAllListeners(); } catch {}
+        try { prev.terminate ? prev.terminate() : prev.close(); } catch {}
+      }
       let ws;
       try { ws = new WebSocket(this.wsUrl); }
       catch (err) { this._starting = null; reject(err); return; }
       this.ws = ws;
       ws.on('open', () => {
+        if (ws !== this.ws) return;
         this._request('initialize', {
           clientInfo: { name: 'codex-mobile', title: '随身办公', version: '0.1.0' },
           capabilities: { experimentalApi: true, requestAttestation: false },
@@ -48,13 +57,15 @@ export class CodexClient extends EventEmitter {
           .then((res) => { this.ready = true; this._starting = null; this.emit('status', { state: 'ready', info: res }); resolve(res); })
           .catch((err) => { this.ready = false; this._starting = null; reject(err); });
       });
-      ws.on('message', (data) => this._onLine(data.toString()));
+      ws.on('message', (data) => { if (ws !== this.ws) return; this._onLine(data.toString()); });
       ws.on('error', (err) => {
+        if (ws !== this.ws) return; // 已废弃的连接，忽略
         this.ready = false;
         this.emit('status', { state: 'error', error: String(err) });
         if (this._starting) { this._starting = null; reject(err); }
       });
       ws.on('close', (code) => {
+        if (ws !== this.ws) return; // 旧连接的迟到事件：不能影响新连接
         this.ready = false;
         this._starting = null;
         this.ws = null;
