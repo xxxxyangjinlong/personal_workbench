@@ -156,6 +156,14 @@ export default function ThreadView({ id, models, onBack, onOpenThread }) {
         // 只合并最新两条，保留用户已经向上翻出来的历史。
         setTurns((prev) => mergeTurns(prev, fresh));
       }
+      // 用数据兜底运行状态：SSE 丢失时也能正确显示"运行中"和停止按钮；
+      // 但要排除僵尸回合（进程被杀/客户端断开后留下的 inProgress），否则发送按钮会被永久堵住。
+      const latest = fresh[fresh.length - 1];
+      if (latest) {
+        const started = typeof latest.startedAt === 'number' ? latest.startedAt : null;
+        const ageSec = started ? Date.now() / 1000 - started : 0;
+        setRunning(latest.status === 'inProgress' && ageSec < 1800);
+      }
     } catch (err) {
       if (initial) setError(err.message || '会话加载失败');
     }
@@ -341,7 +349,8 @@ export default function ThreadView({ id, models, onBack, onOpenThread }) {
     setRunning(true);
     try {
       await trySend({ text: t, model: model || undefined, files: files.length ? files : undefined });
-      setRunning(false);
+      // 不能在这里 setRunning(false)：turn/started 通常先于 HTTP 响应到达，
+      // 置回 false 会把"运行中"状态和停止按钮抹掉。回合结束由 turn/completed 或轮询兜底纠正。
     } catch (e) {
       setRunning(false);
       if (e.status === 409 || e.code === 'thread_locked') startQueue({ text: t, files });

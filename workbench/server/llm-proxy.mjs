@@ -69,6 +69,7 @@ function exposeAdditionalTools(body) {
         nameAliases.set(tool.name, alias);
         nameAliases.set(`${namespace.name}.${tool.name}`, alias);
         nameAliases.set(`ALIAS2BARE:${alias}`, tool.name);
+        if (tool.type === 'custom') nameAliases.set(`CUSTOM_BARE:${tool.name}`, '1');
         if (tool.type === 'custom') {
           // 关键：网关原生支持 custom 类型工具，模型会直接产出标准 custom_tool_call（input 为纯源码）。
           // 原样提升（保留 type/format），不再包装成 {input} function，也就不需要回程转换。
@@ -96,6 +97,27 @@ function exposeAdditionalTools(body) {
   return nameAliases;
 }
 
+// 从 function_call 的 arguments 里取源码：模型可能用 input/code/source/script/command 任一键，
+// 也可能直接给纯文本（不是 JSON）。取不到就返 null，此时宁可不转换也不要发空载荷。
+function sourceFromArguments(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const text = raw.trim();
+  if (!text.startsWith('{')) return text;
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      for (const key of ['input', 'code', 'source', 'script', 'command']) {
+        if (typeof parsed[key] === 'string') return parsed[key];
+      }
+      const keys = Object.keys(parsed);
+      if (keys.length === 1 && typeof parsed[keys[0]] === 'string') return parsed[keys[0]];
+    }
+    return null;
+  } catch {
+    return text;
+  }
+}
+
 function transformResponsesSse(nameAliases) {
   // 只做两件事：把模型可能写错的工具名（裸名 exec / 点号 functions.exec）规范成 alias，
   // 并重排 sequence_number。工具调用本身（custom_tool_call / function_call）原样透传。
@@ -112,16 +134,28 @@ function transformResponsesSse(nameAliases) {
 
   function normalizeItem(item) {
     if (!item || typeof item.name !== 'string') return item;
-    // Codex 对两类 item 用两套名字：custom_tool_call 认裸名（exec），function_call 认 alias（functions__exec）
+    // Codex 0.174 的硬规则：
+    //   custom 工具（exec/apply_patch 等 freeform）只能用 custom_tool_call 且 name 用裸名
+    //   其他工具用 function_call 且 name 用 {ns}__{tool}
+    // 模型两种误区都可能出现：把 exec 写成 function_call（→ unsupported call），
+    // 或 custom_tool_call 里写全名（→ unsupported custom tool call）。这里双向纠正。
+    if (item.type === 'function_call') {
+      const bare = nameAliases.get(`ALIAS2BARE:${item.name}`) || (nameAliases.get(`CUSTOM_BARE:${item.name}`) ? item.name : null);
+      if (bare) {
+        const input = sourceFromArguments(item.arguments);
+        if (input !== null) {
+          const { arguments: _drop, ...rest } = item;
+          return { ...rest, type: 'custom_tool_call', name: bare, input };
+        }
+      }
+    }
     if (item.type === 'custom_tool_call') {
       const bare = nameAliases.get(`ALIAS2BARE:${item.name}`) || item.name;
-      if (bare !== item.name) {
-        return { ...item, name: bare };
-      }
+      if (bare !== item.name) return { ...item, name: bare };
       return item;
     }
     const alias = nameAliases.get(item.name);
-    if (!alias || alias === item.name || typeof alias !== 'string' || alias.startsWith('ALIAS2BARE:')) return item;
+    if (!alias || alias === item.name || typeof alias !== 'string' || alias.startsWith('ALIAS2BARE:') || alias.startsWith('CUSTOM_BARE:')) return item;
     return { ...item, name: alias };
   }
 
@@ -262,6 +296,10 @@ async function sendOnce(method, path, headers, bodyBuf) {
       ureq.destroy(Object.assign(new Error('upstream connect timeout'), { code: 'ETIMEDOUT' }));
     }, 15000);
     ureq.on('socket', (sock) => {
+      // keep-alive 复用旧 socket 时 secureConnect/connect 不会再触发，
+      // 直接挂 once 监听器会永久累积（Node 报 MaxListenersExceededWarning）。
+      const settled = UP_TLS ? sock.secureConnecting === false : sock.connecting === false;
+      if (settled) { clearTimeout(connectTimer); return; }
       sock.once(UP_TLS ? 'secureConnect' : 'connect', () => clearTimeout(connectTimer));
     });
     ureq.on('error', (err) => {

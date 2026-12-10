@@ -6,6 +6,7 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { existsSync, mkdirSync, writeFileSync, createReadStream, statSync, readdirSync, realpathSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import zlib from 'node:zlib';
 import { CodexClient } from './codex-client.mjs';
 import { startTtyd } from './terminal.mjs';
 import { makeProxyServer } from './proxy.mjs';
@@ -19,6 +20,31 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 app.use(express.json({ limit: '80mb' }));
+
+// 大 JSON 响应开 gzip：会话历史（单会话可达 14 MB）在手机/隧道网络上不压缩几乎传不动，
+// 浏览器/WebView 默认带 Accept-Encoding: gzip，这里按需压缩，SSE 不走这条路。
+app.use((req, res, next) => {
+  const origJson = res.json.bind(res);
+  res.json = (body) => {
+    try {
+      const text = JSON.stringify(body);
+      const accepts = String(req.headers['accept-encoding'] || '').includes('gzip');
+      if (accepts && text.length > 64 * 1024) {
+        zlib.gzip(Buffer.from(text, 'utf8'), (err, buf) => {
+          if (err) { origJson(body); return; }
+          res.setHeader('Content-Encoding', 'gzip');
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Vary', 'Accept-Encoding');
+          res.setHeader('Content-Length', buf.length);
+          res.end(buf);
+        });
+        return res;
+      }
+    } catch { /* 失败就退回正常返回 */ }
+    return origJson(body);
+  };
+  next();
+});
 
 // ---------- helpers ----------
 function getToken(req) {
