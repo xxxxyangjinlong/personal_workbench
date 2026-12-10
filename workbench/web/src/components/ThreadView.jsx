@@ -201,6 +201,22 @@ export default function ThreadView({ id, models, onBack, onOpenThread }) {
     return () => { document.removeEventListener('visibilitychange', onVis); window.removeEventListener('focus', onVis); };
   }, [refresh]);
 
+  // 推送兜底轮询：SSE 在手机/隧道网络下可能出现「假活」的半开连接（收不到数据也等不到断线事件），
+  // 一旦漏掉 turn 事件，界面就停在旧状态、只能手动刷新。这里交替兜底：
+  //  - 回合运行中每 4 秒补拉一次（便宜，且能实时看到进度）
+  //  - 空闲时每 20 秒补拉一次（覆盖推送丢失、后台长时间挂起）
+  useEffect(() => {
+    let busy = false;
+    const tick = async () => {
+      if (busy || document.visibilityState !== 'visible') return;
+      busy = true;
+      try { await refresh(false); } catch {} finally { busy = false; }
+    };
+    const fast = setInterval(() => { if (running) tick(); }, 4000);
+    const slow = setInterval(tick, 20000);
+    return () => { clearInterval(fast); clearInterval(slow); };
+  }, [refresh, running]);
+
   const onNotif = useCallback((msg) => {
     const m = msg.method; const p = msg.params || {};
     if (m === '__connected') { refresh(); return; }   // SSE (重)连上：补拉断线期间错过的更新
