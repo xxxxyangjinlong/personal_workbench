@@ -51,11 +51,12 @@ function exposeAdditionalTools(body) {
   // 新版 Codex 把全部工具装在 input 的 additional_tools 里（按 namespace 分组：functions/clock/collaboration/mcp__*），
   // 顶层 body.tools 为空。公司网关不认 additional_tools —— 这里把所有工具提升为顶层 function：
   // - type=function：原样展开（各 namespace 原名不冲突，直接用原名，保证后续轮次历史里的名字一致）
-  // - type=custom（如 shell 的 exec，freeform 参数）：包装成 {input:string} 的 function，回程再转回 custom_tool_call
+  // - type=custom（如 0.174 起 exec 为 freeform 纯源码工具）：网关原生支持，原样提升（保留 type/format），模型直接产出 custom_tool_call
+  // 名字规则（0.174 实测）：function_call 只认 {ns}__{tool} 全名；custom_tool_call 只认裸名 —— ALIAS2BARE 记录反向映射
   // 多个 additional_tools 项（多轮历史）同名工具只提升一次，防下游 duplicate function name。
-  const customToolNamespaces = new Map(); // 路由键 alias({ns}__{name}) -> { namespace, name, custom }
-  if (!body || !Array.isArray(body.input)) return customToolNamespaces;
-  const promoted = new Map(); // alias -> 顶层 function 定义
+  const nameAliases = new Map(); // 裸名/点号名 -> alias（Codex 只认 {ns}__{tool}）
+  if (!body || !Array.isArray(body.input)) return nameAliases;
+  const promoted = new Map(); // alias -> 顶层工具定义
 
   for (const item of body.input) {
     if (!item || item.type !== 'additional_tools' || !Array.isArray(item.tools)) continue;
@@ -65,27 +66,16 @@ function exposeAdditionalTools(body) {
         if (!tool || !tool.name) continue;
         // Codex 路由器用 {namespace}__{tool} 作键（如 functions__exec），模型必须看到同名工具
         const alias = `${namespace.name}__${tool.name}`;
+        nameAliases.set(tool.name, alias);
+        nameAliases.set(`${namespace.name}.${tool.name}`, alias);
+        nameAliases.set(`ALIAS2BARE:${alias}`, tool.name);
         if (tool.type === 'custom') {
-          customToolNamespaces.set(alias, { namespace: namespace.name, name: tool.name, custom: true });
-          promoted.set(alias, {
-            type: 'function',
-            name: alias,
-            strict: false,
-            description: tool.description,
-            parameters: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                input: {
-                  type: 'string',
-                  description: '要执行的源码原文（code-mode，通常形如 const r = await tools.exec_command({cmd: "ls"}); text(r.output);）。直接传纯文本，不要包 JSON 或 markdown 围栏。',
-                },
-              },
-              required: ['input'],
-            },
-          });
+          // 关键：网关原生支持 custom 类型工具，模型会直接产出标准 custom_tool_call（input 为纯源码）。
+          // 原样提升（保留 type/format），不再包装成 {input} function，也就不需要回程转换。
+          const spec = { type: 'custom', name: alias, description: tool.description };
+          if (tool.format) spec.format = tool.format;
+          promoted.set(alias, spec);
         } else if (tool.type === 'function') {
-          customToolNamespaces.set(alias, { namespace: namespace.name, name: tool.name, custom: false });
           promoted.set(alias, {
             type: 'function',
             name: alias,
@@ -98,56 +88,19 @@ function exposeAdditionalTools(body) {
     }
   }
 
-  if (!promoted.size) return customToolNamespaces;
+  if (!promoted.size) return nameAliases;
   const existing = Array.isArray(body.tools) ? body.tools.filter((tool) => tool?.name && !promoted.has(tool.name)) : [];
   body.tools = [...existing, ...promoted.values()];
   body.input = body.input.filter((item) => !item || item.type !== 'additional_tools');
   console.log(`[expose] 提升 ${promoted.size} 个工具: ${[...promoted.keys()].join(',')}`);
-  return customToolNamespaces;
+  return nameAliases;
 }
 
-// exec 是 code-mode 工具：模型产出自由源码。我们包装成 {input:string} 后，模型有时仍按语义用 code/source 作键，
-// 一律兼容；非 JSON 包裹的原文直接透传（仍兼容旧行为）。
-const SOURCE_KEYS = ['input', 'code', 'source', 'script', 'command'];
-// 模型偶尔把源码当成字符串字面量再转义一层：解析后得到字面的 \n / \" （反斜杠+字母），而非真换行/引号。
-// 特征：整段没有真换行符，却出现 2 个以上反斜杠转义序列 → 反转义一层。
-function maybeUnescape(src) {
-  if (typeof src !== 'string' || !src) return src;
-  if (src.includes('\n')) return src; // 已有真换行，视为正常源码
-  const hits = src.match(/\\[nrt"']/g);
-  if (!hits || hits.length < 2) return src;
-  return src
-    .replace(/\\n/g, '\n')
-    .replace(/\\t/g, '\t')
-    .replace(/\\r/g, '\r')
-    .replace(/\\"/g, '"')
-    .replace(/\\'/g, "'");
-}
-
-function parseExecInput(argumentsText) {
-  if (typeof argumentsText !== 'string') return '';
-  const trimmed = argumentsText.trim();
-  if (!trimmed.startsWith('{')) return maybeUnescape(argumentsText); // 已是原始源码，不是参数包
-  try {
-    const parsed = JSON.parse(trimmed);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      for (const key of SOURCE_KEYS) {
-        if (typeof parsed[key] === 'string') return maybeUnescape(parsed[key]);
-      }
-      const keys = Object.keys(parsed);
-      if (keys.length === 1 && typeof parsed[keys[0]] === 'string') return maybeUnescape(parsed[keys[0]]);
-    }
-    return argumentsText;
-  } catch {
-    return maybeUnescape(argumentsText);
-  }
-}
-
-function transformResponsesSse(customToolNamespaces) {
+function transformResponsesSse(nameAliases) {
+  // 只做两件事：把模型可能写错的工具名（裸名 exec / 点号 functions.exec）规范成 alias，
+  // 并重排 sequence_number。工具调用本身（custom_tool_call / function_call）原样透传。
   let buffered = '';
   let lastSequence = -1;
-  const customCalls = new Map();
-  const finalInputs = new Map(); // item.id -> 已解析的源码（completed 事件通常不带 arguments，必须靠这份缓存）
   const decoder = new StringDecoder('utf8');
 
   function nextSequence(event) {
@@ -157,90 +110,32 @@ function transformResponsesSse(customToolNamespaces) {
     return event;
   }
 
-  function toCustomToolCall(item, input) {
-    const info = customToolNamespaces.get(item.name);
-    return {
-      ...item,
-      type: 'custom_tool_call',
-      name: info?.name || item.name,
-      namespace: info?.namespace,
-      input,
-      arguments: undefined,
-    };
+  function normalizeItem(item) {
+    if (!item || typeof item.name !== 'string') return item;
+    // Codex 对两类 item 用两套名字：custom_tool_call 认裸名（exec），function_call 认 alias（functions__exec）
+    if (item.type === 'custom_tool_call') {
+      const bare = nameAliases.get(`ALIAS2BARE:${item.name}`) || item.name;
+      if (bare !== item.name) {
+        return { ...item, name: bare };
+      }
+      return item;
+    }
+    const alias = nameAliases.get(item.name);
+    if (!alias || alias === item.name || typeof alias !== 'string' || alias.startsWith('ALIAS2BARE:')) return item;
+    return { ...item, name: alias };
   }
-
-  // 只有 custom（freeform）工具需要转 custom_tool_call；普通 function 工具保持原样（alias 名 Codex 自会路由）
-  const isCustomCall = (item) => item?.type === 'function_call' && customToolNamespaces.get(item.name)?.custom === true;
 
   function transformEvent(event) {
     const type = event?.type;
     if (!type) return [event];
 
-    if (type === 'response.output_item.added') {
-      const item = event.item;
-      if (isCustomCall(item)) {
-        const customItem = toCustomToolCall({ ...item, input: '', status: item.status || 'in_progress' }, '');
-        customCalls.set(item.id, { name: item.name, arguments: '' });
-        event.item = customItem;
-      }
-      return [nextSequence(event)];
-    }
-
-    if (type === 'response.function_call_arguments.delta') {
-      const call = customCalls.get(event.item_id);
-      if (call) {
-        call.arguments += event.delta || '';
-        return [];
-      }
-      return [nextSequence(event)];
-    }
-
-    if (type === 'response.function_call_arguments.done') {
-      const call = customCalls.get(event.item_id);
-      if (call) {
-        call.arguments = event.arguments || call.arguments;
-        const input = parseExecInput(call.arguments);
-        if (input) finalInputs.set(event.item_id, input);
-        return [
-          nextSequence({
-            type: 'response.custom_tool_call_input.delta',
-            item_id: event.item_id,
-            output_index: event.output_index,
-            delta: input,
-          }),
-          nextSequence({
-            type: 'response.custom_tool_call_input.done',
-            item_id: event.item_id,
-            output_index: event.output_index,
-            input,
-          }),
-        ];
-      }
-      return [nextSequence(event)];
-    }
-
-    if (type === 'response.output_item.done') {
-      const item = event.item;
-      if (isCustomCall(item)) {
-        const call = customCalls.get(item.id);
-        const input = parseExecInput(item.arguments || call?.arguments) || finalInputs.get(item.id) || '';
-        if (input) {
-          finalInputs.set(item.id, input);
-          event.item = toCustomToolCall(item, input);
-        }
-        customCalls.delete(item.id);
-      }
+    if (type === 'response.output_item.added' || type === 'response.output_item.done') {
+      if (event.item) event.item = normalizeItem(event.item);
       return [nextSequence(event)];
     }
 
     if (type === 'response.completed' && Array.isArray(event.response?.output)) {
-      event.response.output = event.response.output.map((item) => {
-        if (!isCustomCall(item)) return item;
-        // completed 的 item 通常不带 arguments；用 done 阶段缓存的源码，拿不到就不转换（宁可 unsupported 也不要空 input 触发 fatal）
-        const input = finalInputs.get(item.id) || parseExecInput(item.arguments) || '';
-        if (!input) return item;
-        return toCustomToolCall(item, input);
-      });
+      event.response.output = event.response.output.map(normalizeItem);
       return [nextSequence(event)];
     }
 
@@ -398,7 +293,7 @@ const server = http.createServer(async (req, res) => {
     const raw = Buffer.concat(chunks);
 
     let parsed = null;
-    let customToolNamespaces = new Map();
+    let nameAliases = new Map();
     const isJson = (req.headers['content-type'] || '').includes('json');
     if (raw.length && isJson) {
       try {
@@ -406,7 +301,7 @@ const server = http.createServer(async (req, res) => {
         defaultStrip(parsed);
         rewriteModel(parsed);
         rewriteEffort(parsed);
-        customToolNamespaces = exposeAdditionalTools(parsed);
+        nameAliases = exposeAdditionalTools(parsed);
       } catch { parsed = null; }
     }
 
@@ -439,7 +334,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(upstream.status, outHeaders);
     if (upstream.body) {
       const source = Readable.fromWeb(upstream.body);
-      const responseStream = customToolNamespaces.size ? source.pipe(transformResponsesSse(customToolNamespaces)) : source;
+      const responseStream = nameAliases.size ? source.pipe(transformResponsesSse(nameAliases)) : source;
       // 上游中断/客户端断开都会 emit 'error'；未监听会以 uncaughtException 打死整个代理进程（表现为 Codex 侧 aborted）
       const destroyAll = (where) => (err) => {
         console.error(`stream error (${where}):`, err?.message || err);
