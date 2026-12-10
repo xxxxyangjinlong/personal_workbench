@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
 import { api } from '../api';
-import { subscribe } from '../events';
+import { subscribe, sseDebug } from '../events';
 import Item from './Item.jsx';
 
 // 长会话一次拉几百个回合会返回十几 MB，手机端解析/渲染会直接卡死。
@@ -210,19 +210,23 @@ export default function ThreadView({ id, models, onBack, onOpenThread }) {
   }, [refresh]);
 
   // 推送兜底轮询：SSE 在手机/隧道网络下可能出现「假活」的半开连接（收不到数据也等不到断线事件），
-  // 一旦漏掉 turn 事件，界面就停在旧状态、只能手动刷新。这里交替兜底：
-  //  - 回合运行中每 4 秒补拉一次（便宜，且能实时看到进度）
-  //  - 空闲时每 20 秒补拉一次（覆盖推送丢失、后台长时间挂起）
+  // 一旦漏掉 turn 事件，界面就停在旧状态、只能手动刷新。这里按 SSE 实际状态自适应兜底：
+  //  - SSE 连着：只做低频丢包检查（运行 8s / 空闲 30s）
+  //  - SSE 没连上：加大频率（运行 2.5s / 空闲 8s），保证看起来仍是实时
   useEffect(() => {
     let busy = false;
+    let lastPoll = 0;
     const tick = async () => {
       if (busy || document.visibilityState !== 'visible') return;
+      const live = sseDebug.state === 'open';
+      const interval = live ? (running ? 8000 : 30000) : (running ? 2500 : 8000);
+      if (Date.now() - lastPoll < interval) return;
+      lastPoll = Date.now();
       busy = true;
       try { await refresh(false); } catch {} finally { busy = false; }
     };
-    const fast = setInterval(() => { if (running) tick(); }, 4000);
-    const slow = setInterval(tick, 20000);
-    return () => { clearInterval(fast); clearInterval(slow); };
+    const timer = setInterval(tick, 1500);
+    return () => clearInterval(timer);
   }, [refresh, running]);
 
   const onNotif = useCallback((msg) => {
@@ -344,7 +348,9 @@ export default function ThreadView({ id, models, onBack, onOpenThread }) {
   async function send() {
     const t = text.trim();
     const files = attachments;
-    if ((!t && !files.length) || running) return;
+    // 不再因为「回合运行中」直接丢弃：app-server 本身支持排队，下次发送应该生效，
+    // 否则用户在生成过程中再按一次回车会毫无反应（误以为要发两次）。
+    if (!t && !files.length) return;
     setText(''); setAttachments([]); setError(''); setPending(null);
     setRunning(true);
     try {

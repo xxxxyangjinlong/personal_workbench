@@ -615,6 +615,11 @@ if (existsSync(webDist)) {
 
 // ---------- server ----------
 const server = http.createServer(app);
+// Node 默认 requestTimeout=5 分钟，会把长连接的 SSE 当“超时请求”拗掉；
+// 手机端表现为推送每隔几分钟断一次，所以这里关掉超时并拉长 keep-alive。
+server.requestTimeout = 0;
+server.headersTimeout = 65000;
+server.keepAliveTimeout = 65000;
 server.on('upgrade', (req, socket, head) => {
   if (TERMINAL_ENABLED && req.url.startsWith(TTYD_BASE)) {
     if (getToken(req) !== ACCESS_TOKEN) { socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); socket.destroy(); return; }
