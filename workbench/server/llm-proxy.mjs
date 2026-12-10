@@ -47,8 +47,19 @@ function rewriteModel(body) {
   }
 }
 
-function exposeAdditionalTools(body) {
-  // 新版 Codex 把全部工具装在 input 的 additional_tools 里（按 namespace 分组：functions/clock/collaboration/mcp__*），
+// 这些工具在 app-server 里没有处理器（属于 App 宿主或 exec 内部嵌套工具），
+// 提升给模型只会换来一轮 unsupported call 重试，直接不暴露。
+const DENY_TOOLS = new Set([
+  'functions__wait',
+  'clock__sleep',
+  'clock__curr_time',
+  'mcp__cua_repl__js',
+  'mcp__cua_repl__js_reset',
+  'mcp__node_repl__js',
+  'mcp__node_repl__js_reset',
+]);
+
+function exposeAdditionalTools(body) {  // 新版 Codex 把全部工具装在 input 的 additional_tools 里（按 namespace 分组：functions/clock/collaboration/mcp__*），
   // 顶层 body.tools 为空。公司网关不认 additional_tools —— 这里把所有工具提升为顶层 function：
   // - type=function：原样展开（各 namespace 原名不冲突，直接用原名，保证后续轮次历史里的名字一致）
   // - type=custom（如 0.174 起 exec 为 freeform 纯源码工具）：网关原生支持，原样提升（保留 type/format），模型直接产出 custom_tool_call
@@ -66,9 +77,13 @@ function exposeAdditionalTools(body) {
         if (!tool || !tool.name) continue;
         // Codex 路由器用 {namespace}__{tool} 作键（如 functions__exec），模型必须看到同名工具
         const alias = `${namespace.name}__${tool.name}`;
+        // 已知不可用的工具别提升给模型：它们是 App 宿主侧/exec 内部的嵌套工具，
+        // app-server 里没有处理器，调了只会得到 unsupported call 再重试一轮。
+        if (DENY_TOOLS.has(alias)) continue;
         nameAliases.set(tool.name, alias);
         nameAliases.set(`${namespace.name}.${tool.name}`, alias);
         nameAliases.set(`ALIAS2BARE:${alias}`, tool.name);
+        nameAliases.set(`NS:${alias}`, namespace.name);
         if (tool.type === 'custom') nameAliases.set(`CUSTOM_BARE:${tool.name}`, '1');
         if (tool.type === 'custom') {
           // 关键：网关原生支持 custom 类型工具，模型会直接产出标准 custom_tool_call（input 为纯源码）。
@@ -141,13 +156,15 @@ function transformResponsesSse(nameAliases) {
     // 或 custom_tool_call 里写全名（→ unsupported custom tool call）。这里双向纠正。
     if (item.type === 'function_call') {
       const bare = nameAliases.get(`ALIAS2BARE:${item.name}`) || (nameAliases.get(`CUSTOM_BARE:${item.name}`) ? item.name : null);
-      if (bare) {
+      if (bare && nameAliases.get(`CUSTOM_BARE:${bare}`)) {
+        // custom 工具（exec/apply_patch）：0.174 只接受 custom_tool_call + 裸名
         const input = sourceFromArguments(item.arguments);
         if (input !== null) {
           const { arguments: _drop, ...rest } = item;
           return { ...rest, type: 'custom_tool_call', name: bare, input };
         }
       }
+      return item;
     }
     if (item.type === 'custom_tool_call') {
       const bare = nameAliases.get(`ALIAS2BARE:${item.name}`) || item.name;

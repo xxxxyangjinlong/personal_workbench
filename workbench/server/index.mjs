@@ -92,7 +92,12 @@ function noteThreadActivity(m) {
 }
 codex.on('notification', (m) => { noteThreadActivity(m); if (m.method === 'thread/tokenUsage/updated') noteTokenUsage(m); broadcast('notification', m); });
 codex.on('serverRequest', (m) => broadcast('serverRequest', m));
-codex.on('status', (s) => { console.log('[codex]', s.state); broadcast('status', s); });
+codex.on('status', (s) => {
+  const t = new Date().toTimeString().slice(0, 8);
+  const extra = s.error ? ` ${String(s.error).slice(0, 120)}` : (s.code !== undefined ? ` code=${s.code}` : '');
+  console.log(`[codex ${t}] ${s.state}${extra}`);
+  broadcast('status', s);
+});
 codex.on('raw', (l) => broadcast('raw', { line: l }));
 
 // ---------- auth routes ----------

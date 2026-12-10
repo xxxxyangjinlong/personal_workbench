@@ -50,6 +50,19 @@ export class CodexClient extends EventEmitter {
       this.ws = ws;
       ws.on('open', () => {
         if (ws !== this.ws) return;
+        this._pongAt = Date.now();
+        ws.on('pong', () => { this._pongAt = Date.now(); });
+        // 心跳：ws 长时间空闲后可能变成半开连接（TCP 已死但 readyState 还是 OPEN），
+        // 这时发请求会挂死或报 connection closed。定期 ping，两个周期没回就主动重连。
+        this._hb = setInterval(() => {
+          if (ws !== this.ws) return;
+          if (Date.now() - (this._pongAt || 0) > 45000) {
+            console.log('[codex] heartbeat timeout, reconnecting');
+            try { ws.terminate(); } catch {}
+            return;
+          }
+          try { ws.ping(); } catch {}
+        }, 15000);
         this._request('initialize', {
           clientInfo: { name: 'codex-mobile', title: '随身办公', version: '0.1.0' },
           capabilities: { experimentalApi: true, requestAttestation: false },
@@ -66,6 +79,7 @@ export class CodexClient extends EventEmitter {
       });
       ws.on('close', (code) => {
         if (ws !== this.ws) return; // 旧连接的迟到事件：不能影响新连接
+        if (this._hb) { clearInterval(this._hb); this._hb = null; }
         this.ready = false;
         this._starting = null;
         this.ws = null;
@@ -139,6 +153,13 @@ export class CodexClient extends EventEmitter {
 
   async ensureReady() {
     if (this.wsUrl) {
+      const stale = this._pongAt && Date.now() - this._pongAt > 45000;
+      if (stale && this.ws) {
+        // 半开连接：先拆掉再重连，避免把请求发进一个已死的 socket
+        console.log('[codex] stale connection detected, reconnecting');
+        try { this.ws.removeAllListeners(); this.ws.terminate(); } catch {}
+        this.ws = null; this.ready = false; this._starting = null;
+      }
       if (this.ready && this.ws && this.ws.readyState === WebSocket.OPEN) return;
     } else if (this.ready && this.child && !this.child.killed) return;
     await this.start();
