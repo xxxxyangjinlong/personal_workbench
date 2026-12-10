@@ -238,6 +238,8 @@ export default function ThreadView({ id, models, onBack, onOpenThread }) {
 
   const onNotif = useCallback((msg) => {
     const m = msg.method; const p = msg.params || {};
+    const dbg = typeof window !== 'undefined' ? window.__sse : null;
+    if (dbg) { dbg.last = m; dbg.lastThreadId = p.threadId || ''; }
     if (m === '__connected') { refresh(); return; }   // SSE (重)连上：补拉断线期间错过的更新
     if (msg.__serverRequest) {
       // 审批请求（询问批准/自动批准模式下）：展示批准/拒绝按钮
@@ -253,7 +255,12 @@ export default function ThreadView({ id, models, onBack, onOpenThread }) {
       setPerm(sb === 'dangerFullAccess' ? 'full' : ap === 'untrusted' ? 'ask' : ap === 'on-request' ? 'auto' : 'follow');
       return;
     }
-    if (p.threadId && p.threadId !== id) return;
+    if (p.threadId && p.threadId !== id) {
+      // 事件不属于当前打开的会话（多标签/后台回合会在别的会话里）
+      if (dbg) dbg.dropped = (dbg.dropped || 0) + 1;
+      return;
+    }
+    if (dbg) dbg.applied = (dbg.applied || 0) + 1;
     if (m === 'turn/started') { setRunning(true); setTurns((ts) => upsertTurn(ts, p.turn)); return; }
     if (m === 'turn/completed') { setRunning(false); setTurns((ts) => upsertTurn(ts, p.turn)); return; }
     if (m === 'turn/failed') { setRunning(false); if (p.turn) setTurns((ts) => upsertTurn(ts, p.turn)); return; }
