@@ -372,6 +372,17 @@ export default function ThreadView({ id, models, onBack, onOpenThread }) {
       // 不能在这里 setRunning(false)：turn/started 通常先于 HTTP 响应到达，
       // 置回 false 会把"运行中"状态和停止按钮抹掉。回合结束由 turn/completed 或轮询兜底纠正。
     } catch (e) {
+      // 连接类错误（网关刚重启/ws 半开）：自动重连后再试一次，不让用户手动发第二次
+      const transient = /connection closed|not running|ECONN|socket|fetch failed|network/i.test(e?.message || '');
+      if (transient) {
+        setError('连接中断，正在自动重连…');
+        await new Promise((r) => setTimeout(r, 2500));
+        try {
+          await trySend({ text: t, model: model || undefined, files: files.length ? files : undefined });
+          setError('');
+          return;
+        } catch (e2) { /* 重试也失败，走下面的恢复流程 */ }
+      }
       setRunning(false);
       if (e.status === 409 || e.code === 'thread_locked') startQueue({ text: t, files });
       else { setText(t); setAttachments(files); setError(e.message); }
