@@ -1240,3 +1240,15 @@ button.boardtool .stdot { margin-left: auto; }
   .deskside { width: 236px; }
   .dhome { padding: 20px 20px 32px; }
 }
+
+/* 推送状态徽标：实时（绿）/ 轮询（琥珀） */
+.statusbadges { display: inline-flex; align-items: center; gap: 6px; }
+.chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11px; line-height: 1; padding: 4px 8px;
+  border-radius: 999px; border: 1px solid var(--line);
+  color: var(--muted); background: var(--bg-soft, transparent);
+}
+.chip::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .8; }
+.chip.rt { color: #2e9e5b; border-color: rgba(46,158,91,.35); }
+.chip.poll { color: #c98a15; border-color: rgba(201,138,21,.35); }

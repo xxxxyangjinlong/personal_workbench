@@ -418,7 +418,7 @@ export default function Desktop({ models, onLogout }) {
           {tabs.map((t) => (
             <div key={t.key} className="tabpane" style={{ display: t.key === active ? 'flex' : 'none' }}>
               {t.type === 'thread'
-                ? <ThreadView id={t.id} models={models} onBack={() => closeTab(t.key)}
+                ? <ThreadView id={t.id} models={models} active={t.key === active} onBack={() => closeTab(t.key)}
                     onOpenThread={(id) => open({ type: 'thread', id })} />
                 : t.type === 'module'
                 ? <iframe src={`/m/${t.id}/page`} title={t.title} style={{ flex: 1, border: 0, width: '100%', background: 'var(--bg)' }} />

@@ -110,7 +110,7 @@ function TurnFooter({ turn }) {
   return null;
 }
 
-export default function ThreadView({ id, models, onBack, onOpenThread }) {
+export default function ThreadView({ id, models, onBack, onOpenThread, active = true }) {
   const [thread, setThread] = useState(null);
   const [turns, setTurns] = useState([]);
   const [running, setRunning] = useState(false);
@@ -224,7 +224,7 @@ export default function ThreadView({ id, models, onBack, onOpenThread }) {
     let busy = false;
     let lastPoll = 0;
     const tick = async () => {
-      if (busy || document.visibilityState !== 'visible') return;
+      if (!active || busy || document.visibilityState !== 'visible') return;
       const live = sseDebug.state === 'open';
       const interval = live ? (running ? 8000 : 30000) : (running ? 2500 : 8000);
       if (Date.now() - lastPoll < interval) return;
@@ -234,7 +234,7 @@ export default function ThreadView({ id, models, onBack, onOpenThread }) {
     };
     const timer = setInterval(tick, 1500);
     return () => clearInterval(timer);
-  }, [refresh, running]);
+  }, [refresh, running, active]);
 
   const onNotif = useCallback((msg) => {
     const m = msg.method; const p = msg.params || {};
@@ -433,8 +433,11 @@ export default function ThreadView({ id, models, onBack, onOpenThread }) {
         <button className="icon" onClick={onBack}>←</button>
         <span className="title small">{thread?.name || (thread?.preview || '').slice(0, 24) || '任务'}</span>
         <div className="spacer" />
-        <span className={`dot ${running ? 'live' : ''}`} title={sseLive ? '实时推送已连接' : '推送未连接，正在轮询刷新'}>
-          {running ? '运行中' : '空闲'}{sseLive ? '' : ' · 轮询'}
+        <span className="statusbadges">
+          <span className={`chip ${sseLive ? 'rt' : 'poll'}`} title={sseLive ? 'SSE 实时推送已连接' : 'SSE 未连接，正在按间隔轮询'}>
+            {sseLive ? '实时' : '轮询'}
+          </span>
+          <span className={`dot ${running ? 'live' : ''}`}>{running ? '运行中' : '空闲'}</span>
         </span>
         <button className="icon" title="刷新" onClick={doRefresh} disabled={refreshing}>{refreshing ? '⟳' : '↻'}</button>
         <button className="icon" title="删除会话" onClick={removeThread}>🗑</button>
