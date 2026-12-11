@@ -45,7 +45,10 @@ export class CodexClient extends EventEmitter {
         try { prev.terminate ? prev.terminate() : prev.close(); } catch {}
       }
       let ws;
-      try { ws = new WebSocket(this.wsUrl); }
+      // ws 默认 maxPayload=100MB：会长会话的 history/items 单条消息一旦超过，
+      // 客户端会抛 RangeError 并断连（日志里就是 Max payload size exceeded + code=1006），
+      // 表现为「每次发送都提示连接失败」。长会话场景直接取消上限。
+      try { ws = new WebSocket(this.wsUrl, { maxPayload: 0 }); }
       catch (err) { this._starting = null; reject(err); return; }
       this.ws = ws;
       ws.on('open', () => {
