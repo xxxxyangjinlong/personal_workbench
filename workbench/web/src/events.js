@@ -31,7 +31,8 @@ export function connect(token) {
   currentToken = token;
   // 浏览器对同一域名只给 6 条 HTTP/1.1 连接；每个标签页都挂一条 SSE 的话，
   // 开几个页面就把额度吃光，后面的页面永远连不上推送（表现为"只能刷新"）。
-  // 所以只有前台页面保持推送，切到后台就断开，回来再重连。
+  // 所以后台页面不长期占着推送——但只有「确实已经隐藏一段时间」才断，
+  // 避免某些 WebView 把可见页面误报为 hidden 时把推送也关掉。
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
     sseDebug.state = 'paused';
     return;
@@ -46,20 +47,30 @@ export function disconnect() {
 export function subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 
 if (typeof document !== 'undefined') {
+  let hideTimer = null;
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
-      if (currentToken && !es) {
-        openStream(currentToken);
-      } else if (es && es.readyState === EventSource.CLOSED) {
-        openStream(currentToken);
-      }
-    } else if (es) {
-      es.close();
-      es = null;
-      sseDebug.state = 'paused';
+      if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+      if (currentToken && !es) openStream(currentToken);
+      else if (es && es.readyState === EventSource.CLOSED) openStream(currentToken);
+    } else if (es && !hideTimer) {
+      // 隐藏超过 60 秒才释放连接：短暂切窗口不需要重连
+      hideTimer = setTimeout(() => {
+        hideTimer = null;
+        if (document.visibilityState !== 'hidden' || !es) return;
+        es.close();
+        es = null;
+        sseDebug.state = 'paused';
+      }, 60000);
     }
   });
   window.addEventListener('online', () => {
+    if (currentToken && !es) openStream(currentToken);
+  });
+  window.addEventListener('pageshow', () => {
+    if (currentToken && !es) openStream(currentToken);
+  });
+  window.addEventListener('focus', () => {
     if (currentToken && !es) openStream(currentToken);
   });
 }
