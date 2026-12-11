@@ -4,7 +4,7 @@ import net from 'node:net';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { existsSync, mkdirSync, writeFileSync, createReadStream, statSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync, readFileSync, createReadStream, statSync, readdirSync, realpathSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import zlib from 'node:zlib';
 import { CodexClient } from './codex-client.mjs';
@@ -116,6 +116,17 @@ app.get('/api/health', auth, (_req, res) => {
   });
 });
 
+// 失败请求日志：前端只显示一句「连接失败」时，这里能看到具体是哪个接口、什么状态码。
+app.use((req, res, next) => {
+  const started = Date.now();
+  res.on('finish', () => {
+    if (res.statusCode < 400) return;
+    const t = new Date().toTimeString().slice(0, 8);
+    console.log(`[http ${t}] ${res.statusCode} ${req.method} ${req.originalUrl.split('?')[0]} ${Date.now() - started}ms ua=${String(req.headers['user-agent'] || '').slice(0, 120)}`);
+  });
+  next();
+});
+
 // ---------- SSE ----------
 // 观测：手机端报「没推送」时，看这里能不能看到它的连接/断开/存活时长。
 const sseStats = { connects: 0, closes: 0, lastConnectAt: 0, lastCloseAt: 0, lastUa: '', lastIp: '', lastDurationMs: 0 };
@@ -127,7 +138,7 @@ app.get('/api/events', auth, (req, res) => {
   res.write(`event: hello\ndata: ${JSON.stringify({ ok: true })}\n\n`);
   sseClients.add(res);
   const startedAt = Date.now();
-  const ua = String(req.headers['user-agent'] || '').slice(0, 60);
+  const ua = String(req.headers['user-agent'] || '').slice(0, 160);
   const ip = req.socket?.remoteAddress || '';
   sseStats.connects += 1;
   sseStats.lastConnectAt = startedAt;
@@ -614,6 +625,17 @@ app.get('/api/localimage', auth, (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'private, max-age=120');
   stream.pipe(res);
+});
+
+// 版本探测：前端定时问一下，发现 bundle 变了就自动刷新，
+// 避免「改完代码但页面还是几天前的旧包」这种排查黑洞。
+app.get('/api/version', auth, (_req, res) => {
+  try {
+    const html = readFileSync(path.join(webDist, 'index.html'), 'utf8');
+    const m = html.match(/assets\/(index-[A-Za-z0-9_-]+\.js)/);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ v: m ? m[1] : 'dev' });
+  } catch { res.json({ v: 'dev' }); }
 });
 
 const webDist = path.join(__dirname, '..', 'web', 'dist');

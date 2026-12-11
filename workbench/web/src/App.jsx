@@ -34,6 +34,25 @@ export default function App() {
   const [models, setModels] = useState([]);
   const wide = useWide();
 
+  // 自动跟随发版：页面自己加载的是哪个 bundle，就跟服务器当前的比；
+  // 不一致说明跑的是旧代码（改了前端但页面没刷），自动刷新一次。
+  useEffect(() => {
+    if (!token) return undefined;
+    const self = (document.querySelector('script[type="module"]')?.src || '').split('/').pop();
+    if (!self || !self.startsWith('index-')) return undefined;
+    let stopped = false;
+    const check = async () => {
+      try {
+        const r = await fetch('/api/version', { headers: { Authorization: `Bearer ${token}` } });
+        const d = await r.json();
+        if (!stopped && d.v && d.v !== self) { stopped = true; location.reload(); }
+      } catch { /* 网络抖动忽略 */ }
+    };
+    check();
+    const t = setInterval(check, 60000);
+    return () => clearInterval(t);
+  }, [token]);
+
   useEffect(() => {
     if (!token) return;
     connect(token);
