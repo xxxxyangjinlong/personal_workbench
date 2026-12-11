@@ -110,6 +110,17 @@ function TurnFooter({ turn }) {
   return null;
 }
 
+// 单个回合：只在自身数据变化时重绘。流式阶段每 60ms 一条增量，避免整条会话列表跟着重排。
+const TurnBlock = React.memo(function TurnBlock({ turn }) {
+  return (
+    <div className={`turn ${turn.status === 'inProgress' ? 'running' : ''} ${turn.status === 'completed' ? 'finished' : ''}`}>
+      {(turn.items || []).map((it) => <Item key={it.id} item={it} />)}
+      {turn.error && <div className="error">{turn.error.message || JSON.stringify(turn.error)}</div>}
+      <TurnFooter turn={turn} />
+    </div>
+  );
+});
+
 export default function ThreadView({ id, models, onBack, onOpenThread, active = true }) {
   const [thread, setThread] = useState(null);
   const [turns, setTurns] = useState([]);
@@ -449,13 +460,7 @@ export default function ThreadView({ id, models, onBack, onOpenThread, active = 
             {loadingOlder ? '加载中…' : '↑ 加载更早的消息'}
           </button>
         )}
-        {turns.map((turn) => (
-          <div key={turn.id} className={`turn ${turn.status === 'inProgress' ? 'running' : ''} ${turn.status === 'completed' ? 'finished' : ''}`}>
-            {(turn.items || []).map((it) => <Item key={it.id} item={it} />)}
-            {turn.error && <div className="error">{turn.error.message || JSON.stringify(turn.error)}</div>}
-            <TurnFooter turn={turn} />
-          </div>
-        ))}
+        {turns.map((turn) => <TurnBlock key={turn.id} turn={turn} />)}
         {turns.length === 0 && <div className="empty">还没有消息，发一条试试</div>}
       </div>
 

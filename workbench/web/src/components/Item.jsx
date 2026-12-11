@@ -34,7 +34,33 @@ function attachmentLabel(content) {
   return content?.type || '附件';
 }
 
-export default function Item({ item }) {
+
+// 平滑打字机：上游每 ~60ms 推一批（约 10 字），直接渲染会显得一段一段。
+// 这里把「已到达文本」当作目标，逐帧追上去，视觉上就是连续流出。
+function useSmoothText(target, enabled) {
+  const [shown, setShown] = React.useState(target || '');
+  const ref = React.useRef({ shown: target || '', target: target || '' });
+  React.useEffect(() => {
+    const st = ref.current;
+    st.target = target || '';
+    if (!enabled) { st.shown = st.target; setShown(st.target); return undefined; }
+    if (st.target.length <= st.shown.length) { st.shown = st.target; setShown(st.target); return undefined; }
+    let raf = 0;
+    const step = () => {
+      if (st.shown.length < st.target.length) {
+        const gap = st.target.length - st.shown.length;
+        st.shown = st.target.slice(0, st.shown.length + Math.max(1, Math.ceil(gap / 6)));
+        setShown(st.shown);
+        raf = requestAnimationFrame(step);
+      }
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [target, enabled]);
+  return shown;
+}
+
+function Item({ item }) {
   if (!item || !item.type) return null;
 
   if (item.type === 'userMessage') {
@@ -56,7 +82,7 @@ export default function Item({ item }) {
   }
 
   if (item.type === 'agentMessage') {
-    return <div className="msg agent"><Markdown text={item.text} /></div>;
+    return <AgentMessage text={item.text} streaming={item.status === 'inProgress' || !item.status} />;
   }
 
   if (item.type === 'reasoning') {
@@ -130,4 +156,13 @@ export default function Item({ item }) {
   }
 
   return <div className="step-line">{item.type}</div>;
+}
+
+// 只有该条内容变了才重绘：流式输出时每秒十几次增量，不会连累同会话的其他条目。
+export default React.memo(Item);
+
+// 流式回答：打字机平滑 + 完成后直接显示最终文本
+function AgentMessage({ text, streaming }) {
+  const shown = useSmoothText(text || '', !!streaming);
+  return <div className="msg agent"><Markdown text={streaming ? shown : text} /></div>;
 }
